@@ -6,6 +6,7 @@ import type { BrandView } from "@/lib/api/brandCampaigns";
 import { cx } from "@/app/dashboard/dashboardUi";
 import { BRAND_CATEGORIES, Eyebrow, Field, HeroTitle, LimeButton, SelectMenu, formatInr, inputClass, studio } from "./brandUi";
 import { MIN_BUDGET_INR, MIN_CPM_INR } from "@/lib/brandCampaigns";
+import LogoField from "./LogoField";
 
 const BUDGETS = ["Under ₹50K", "₹50K–1L", "₹1–5L", "₹5–20L", "₹20L+"];
 
@@ -41,11 +42,15 @@ export default function BrandOnboarding({ existing, onSaved, preview, applyPanel
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [logoBusy, setLogoBusy] = useState(false);
+  const [saved, setSaved] = useState<string | null>(null);
+  const dirty = !!existing && (Object.keys(form) as Array<keyof typeof form>).some((key) => form[key] !== (existing[key] ?? ""));
   const set = (key: keyof typeof form) => (event: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setForm((f) => ({ ...f, [key]: event.target.value }));
 
   async function save(event: React.FormEvent) {
     event.preventDefault();
     if (form.companyName.trim().length < 2) { setError("Enter your brand name."); return; }
+    if (logoBusy) { setError("Finish the logo first: upload it or cancel the crop."); return; }
     setSaving(true);
     setError(null);
     try {
@@ -57,6 +62,7 @@ export default function BrandOnboarding({ existing, onSaved, preview, applyPanel
       const body = await response.json().catch(() => null);
       if (!response.ok) throw new Error(body?.error ?? "Couldn't save your brand profile.");
       onSaved(body.brand as BrandView);
+      setSaved(body.logoSynced ? `Saved. Your new logo now shows on ${body.logoSynced} live gig${body.logoSynced === 1 ? "" : "s"}.` : "Saved.");
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Couldn't save your brand profile.");
     } finally {
@@ -69,6 +75,11 @@ export default function BrandOnboarding({ existing, onSaved, preview, applyPanel
       <h2 className="text-[22px] font-extrabold tracking-[-0.02em] text-[#0b1914]">Brand details</h2>
       <p className="mt-1.5 max-w-[46ch] text-[13.5px] leading-5 text-[#7a8f84]">Shown to creators on every campaign you launch.</p>
       <div className="mt-5 grid gap-4 sm:grid-cols-2">
+        <div className="sm:col-span-2">
+          <Field label="Logo" hint="Shown on every gig you publish. Square, at least 512px, looks sharpest.">
+            <LogoField value={form.logoUrl} onChange={(url) => { setForm((f) => ({ ...f, logoUrl: url })); setSaved(null); }} brandName={form.companyName} preview={preview} onBusyChange={setLogoBusy} />
+          </Field>
+        </div>
         <div className="sm:col-span-2">
           <Field label="Brand name" htmlFor="b-name">
             <input id="b-name" className={inputClass} value={form.companyName} onChange={set("companyName")} maxLength={120} placeholder="e.g. Lumi Naturals" required autoComplete="organization" />
@@ -86,18 +97,16 @@ export default function BrandOnboarding({ existing, onSaved, preview, applyPanel
         <Field label="Phone (optional)" htmlFor="b-phone">
           <input id="b-phone" className={inputClass} value={form.phone} onChange={set("phone")} maxLength={30} inputMode="tel" autoComplete="tel" placeholder="+91" />
         </Field>
-        <Field label="Logo URL (optional)" htmlFor="b-logo">
-          <input id="b-logo" className={inputClass} value={form.logoUrl} onChange={set("logoUrl")} maxLength={2048} placeholder="https://…/logo.png" inputMode="url" />
-        </Field>
         <Field label="Monthly creator budget" htmlFor="b-budget">
           <SelectMenu id="b-budget" value={form.monthlyBudget} onChange={(v) => setForm((f) => ({ ...f, monthlyBudget: v }))} options={BUDGETS.map((b) => ({ value: b, label: b }))} placeholder="Choose a range" />
         </Field>
       </div>
       {error ? <p className="mt-4 rounded-xl bg-[#fdf2f1] px-3 py-2 text-[13px] font-medium text-[#b42318]" role="alert">{error}</p> : null}
       <div className="mt-6 flex flex-col items-stretch gap-3 sm:flex-row sm:items-center sm:gap-4">
-        <LimeButton type="submit" disabled={saving} className="w-full sm:w-auto">
+        <LimeButton type="submit" disabled={saving || logoBusy} className="w-full sm:w-auto">
           {saving ? "Saving…" : "Save changes"}
         </LimeButton>
+        {saved && !dirty ? <span className="text-[13px] font-medium text-[#2f7d3a]" role="status">{saved}</span> : dirty ? <span className="text-[13px] text-[#7a8f84]">You have unsaved changes.</span> : null}
       </div>
     </form>
   );

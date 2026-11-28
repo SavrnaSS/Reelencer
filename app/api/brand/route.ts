@@ -5,6 +5,7 @@ import { authenticate } from "@/lib/api/auth";
 import { ApiError, databaseError } from "@/lib/api/errors";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { brandDashboard, brandView, findBrand } from "@/lib/api/brandCampaigns";
+import { withGigLogo } from "@/lib/gigLogo";
 import { latestApplicationForEmail } from "@/lib/api/brandApplications";
 
 const https = z.string().trim().max(2048).refine((value) => {
@@ -37,7 +38,8 @@ export const GET = withApi({ auth: "user" }, async (req) => {
 /** Updates the signed-in brand's profile. New brands apply instead; approval creates the profile. */
 export const POST = withApi({ auth: "user", rateLimit: 20 }, async (req) => {
   const actor = await authenticate(req);
-  if (!(await findBrand(actor.user.id))) throw new ApiError(403, "Apply to Brand Studio first; we'll set up your brand when it's approved.", "brand_application_required");
+  const current = await findBrand(actor.user.id);
+  if (!current) throw new ApiError(403, "Apply to Brand Studio first; we'll set up your brand when it's approved.", "brand_application_required");
   const parsed = profileInput.safeParse(await req.json());
   if (!parsed.success) throw new ApiError(400, parsed.error.issues[0]?.message ?? "Check the brand details.", "invalid_input");
   const p = parsed.data;
@@ -47,5 +49,27 @@ export const POST = withApi({ auth: "user", rateLimit: 20 }, async (req) => {
     updated_at: new Date().toISOString(),
   }).eq("user_id", actor.user.id).select("*").single();
   databaseError(error);
-  return NextResponse.json({ ok: true, brand: brandView(data) });
+  // A new logo also shows on the brand's published gigs, so creators see the same brand everywhere.
+  const logoSynced = current.logo_url === p.logoUrl ? 0 : await syncGigLogos(current.id, p.logoUrl);
+  return NextResponse.json({ ok: true, brand: brandView(data), logoSynced });
 });
+
+async function syncGigLogos(brandId: string, logoUrl: string) {
+  const sb = supabaseAdmin();
+  const campaigns = await sb.from("brand_campaigns").select("gig_id").eq("brand_id", brandId).not("gig_id", "is", null);
+  databaseError(campaigns.error);
+  const gigIds = [...new Set((campaigns.data ?? []).map((c) => String(c.gig_id)))];
+  if (!gigIds.length) return 0;
+  const gigs = await sb.from("gigs").select("id,requirements").in("id", gigIds);
+  databaseError(gigs.error);
+  let synced = 0;
+  for (const gig of gigs.data ?? []) {
+    const requirements = Array.isArray(gig.requirements) ? (gig.requirements as string[]) : [];
+    const next = withGigLogo(requirements, logoUrl);
+    if (JSON.stringify(next) === JSON.stringify(requirements)) continue;
+    const { error } = await sb.from("gigs").update({ requirements: next }).eq("id", gig.id);
+    databaseError(error);
+    synced += 1;
+  }
+  return synced;
+}
