@@ -4,8 +4,8 @@ import { useEffect, useId, useRef, useState } from "react";
 import { apiFetch as fetch } from "@/lib/api/client";
 import { ICONS, Icon, Spinner, btnDanger, btnGhost, fieldClass, formatDateTime } from "./adminUi";
 
-// Permanently removing a linked account: an impact preview, a reason, an optional re-link block, and typing the
-// handle to confirm. The database refuses while a claim is pending and always keeps payout history and wallet credits.
+// Permanently removing a linked account: an impact preview, a reason, an optional re-link block, and a second click
+// on the remove button to confirm. The database refuses while a claim is pending and always keeps payout history and wallet credits.
 
 type Reason = "off_brief" | "duplicate" | "fraud" | "creator_request" | "wrong_account" | "other";
 const REASONS: Array<{ id: Reason; label: string; hint: string }> = [
@@ -31,7 +31,6 @@ type Removed = {
 
 const money = (n: number) => `₹${Number(n).toLocaleString("en-IN", { maximumFractionDigits: 2 })}`;
 const count = (n: number) => Number(n).toLocaleString("en-IN");
-const key = (handle: string) => handle.trim().replace(/^@+/, "").toLowerCase();
 
 async function post<T>(body: Record<string, unknown>): Promise<T> {
   const res = await fetch("/api/admin/social-accounts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -75,7 +74,9 @@ export function RemoveAccountDialog({ accountId, handle, onClose, onRemoved }: {
   const [reason, setReason] = useState<Reason | null>("off_brief");
   const [note, setNote] = useState("");
   const [blockRelink, setBlockRelink] = useState(true);
-  const [confirm, setConfirm] = useState("");
+  // First click arms the button, a second click within a few seconds removes. Still sends the previewed handle so the
+  // database refuses if the account changed since the preview loaded.
+  const [armed, setArmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -89,16 +90,23 @@ export function RemoveAccountDialog({ accountId, handle, onClose, onRemoved }: {
 
   const credited = preview ? preview.claimsCreditedINR + preview.reelCreditsINR : 0;
   const noteRequired = reason === "other" || reason === "fraud";
-  const matches = key(confirm) === key(handle) && confirm.trim().length > 0;
   const blocked = !!preview && preview.pendingClaims > 0;
-  const ready = !!preview && !blocked && !!reason && matches && (!noteRequired || note.trim().length >= 5) && !busy;
+  const ready = !!preview && !blocked && !!reason && (!noteRequired || note.trim().length >= 5) && !busy;
+
+  useEffect(() => {
+    if (!armed) return;
+    const timer = window.setTimeout(() => setArmed(false), 4000);
+    return () => window.clearTimeout(timer);
+  }, [armed]);
 
   async function remove() {
-    if (!ready || !reason) return;
+    if (!ready || !reason || !preview) return;
+    if (!armed) { setArmed(true); return; }
+    setArmed(false);
     setBusy(true);
     setError(null);
     try {
-      const { removed } = await post<{ removed: RemovalResult }>({ action: "remove_account", accountId, confirmHandle: confirm.trim(), reason, note: note.trim(), blockRelink });
+      const { removed } = await post<{ removed: RemovalResult }>({ action: "remove_account", accountId, confirmHandle: preview.handle, reason, note: note.trim(), blockRelink });
       onRemoved(removed);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "The account couldn't be removed.");
@@ -184,20 +192,17 @@ export function RemoveAccountDialog({ accountId, handle, onClose, onRemoved }: {
                 </span>
               </span>
             </label>
-            <label className="block">
-              <span className="text-[13px] font-semibold text-[#1a201c]">Type <span className="rounded bg-[#f1f3f0] px-1 font-mono text-[12.5px]">{preview.handle}</span> to confirm</span>
-              <input value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="off" spellCheck={false} className={`${fieldClass} mt-1.5 h-10 font-mono`} aria-invalid={confirm.length > 0 && !matches} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void remove(); } }} />
-            </label>
           </fieldset>
 
           {error ? <p role="alert" className="rounded-lg bg-[#fdf0ef] px-3 py-2 text-[13px] text-[#b42318]">{error}</p> : null}
         </div>
       ) : null}
-      <footer className="sticky bottom-0 flex flex-col-reverse gap-2 border-t border-[#eef0ec] bg-white px-5 py-3 sm:flex-row sm:justify-end">
-        <button type="button" className={btnGhost} onClick={onClose} disabled={busy}>Cancel</button>
-        <button type="button" className={`${btnDanger} disabled:cursor-not-allowed disabled:opacity-50`} disabled={!ready} onClick={() => void remove()}>
-          {busy ? <Spinner className="border-[#b42318]/20 border-t-[#b42318]" /> : <Icon d={ICONS.trash} />}
-          {busy ? "Removing…" : "Remove permanently"}
+      <footer className="sticky bottom-0 flex flex-col-reverse gap-2 border-t border-[#eef0ec] bg-white px-5 py-3 sm:flex-row sm:items-center sm:justify-end">
+        {armed ? <span aria-live="polite" className="text-center text-[12.5px] font-medium text-[#b42318] sm:mr-auto sm:text-left">Click again to remove @{preview?.handle ?? handle}. This can&apos;t be undone.</span> : null}
+        <button type="button" className={btnGhost} onClick={armed ? () => setArmed(false) : onClose} disabled={busy}>{armed ? "Not yet" : "Cancel"}</button>
+        <button type="button" className={`${btnDanger} disabled:cursor-not-allowed disabled:opacity-50 ${armed || busy ? "!border-[#b42318] !bg-[#b42318] !text-white hover:!bg-[#9b1c13]" : ""}`} disabled={!ready} onClick={() => void remove()}>
+          {busy ? <Spinner className="border-white/30 border-t-white" /> : <Icon d={ICONS.trash} />}
+          {busy ? "Removing…" : armed ? "Yes, remove" : "Remove permanently"}
         </button>
       </footer>
     </Modal>
