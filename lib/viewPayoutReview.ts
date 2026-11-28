@@ -8,7 +8,9 @@ export type ViewClaim = { id: string; worker_id: string; status: string; amount_
 export type ViewAdjustment = { itemId: string; excludedViews: number; reason: string; evidenceUrl?: string };
 export type ViewReviewRequest = { action: "review"; claimId: string; decision: "Approved" | "Rejected" | "Hard rejected"; note: string; assessment: Exclude<ViewAuthenticity, "unreviewed">; adjustments: ViewAdjustment[] };
 export type ViewObservation = { captured_at: string; views: number; likes: number | null; comments: number | null; source: string };
-export type ViewReviewEvidence = { itemId: string; currentViews?: number; currentStatus?: string; capturedAt?: string; observations: ViewObservation[]; interactionRate?: number; flags: string[] };
+export type ViewReviewEvidence = { itemId: string; currentViews?: number; currentStatus?: string; capturedAt?: string; observations: ViewObservation[]; interactionRate?: number; flags: string[];
+  /** The reel's other claim intervals (approval credits included), oldest first: what was already paid or claimed. */
+  earlier?: EarlierClaimItem[] };
 
 /** Same cumulative rounding as the database; excluded views retain their consumed range. Plan intervals use their frozen terms. */
 export function adjustedViewAmount(item: Pick<ViewClaimItem, "from_views" | "to_views" | "payout_mode" | "item_rate_inr" | "base_inr" | "threshold_views" | "opens_plan"> & Partial<Pick<ViewClaimItem, "standard_rate_inr" | "cpm_after_views">>, rate: number, excluded: number) {
@@ -20,6 +22,69 @@ export function adjustedViewAmount(item: Pick<ViewClaimItem, "from_views" | "to_
   const terms = { mode, rateINR: Number(item.item_rate_inr ?? rate), baseINR: Number(item.base_inr ?? 0), thresholdViews: Number(item.threshold_views ?? 0),
     ...(item.standard_rate_inr && item.cpm_after_views != null ? { cpmAdjusted: true, standardRateINR: Number(item.standard_rate_inr), cpmAfterViews: Number(item.cpm_after_views) } : {}) };
   return Number(cumulativePaise(to - excluded, terms) - (opens ? BigInt(0) : cumulativePaise(from, terms))) / 100;
+}
+
+/** An earlier claim interval of the same reel (approval credits are claims too), for the money history. */
+export type EarlierClaimItem = { claimId: string; status: string; createdAt: string; fromViews: number; toViews: number; amountINR: number; excludedViews: number; opensPlan: boolean };
+
+type MoneyItem = Pick<ViewClaimItem, "from_views" | "to_views" | "payout_mode" | "item_rate_inr" | "base_inr" | "threshold_views" | "opens_plan"> & Partial<Pick<ViewClaimItem, "standard_rate_inr" | "cpm_after_views">>;
+const termsOf = (item: MoneyItem, rate: number) => ({
+  mode: item.payout_mode ?? "cpm", rateINR: Number(item.item_rate_inr ?? rate), baseINR: Number(item.base_inr ?? 0), thresholdViews: Number(item.threshold_views ?? 0),
+  ...(item.standard_rate_inr && item.cpm_after_views != null ? { cpmAdjusted: true, standardRateINR: Number(item.standard_rate_inr), cpmAfterViews: Number(item.cpm_after_views) } : {}),
+});
+const inr = (paise: bigint) => Number(paise) / 100;
+const n = (views: number) => views.toLocaleString("en-IN");
+
+/** How a reel's total at `views` is made up under `terms`, in words: "₹200 base + 21,309 views past 10K × ₹19/1K". */
+function formula(views: number, t: ReturnType<typeof termsOf>) {
+  const rate = (r: number) => `${formatINR(r)}/1K`;
+  const split = t.cpmAdjusted && t.standardRateINR && (t.cpmAfterViews ?? 0) > 0;
+  const priced = (count: number, from = 0) => {
+    if (!split || count <= 0) return `${n(count)} views × ${rate(t.rateINR)}`;
+    const head = Math.max(0, Math.min(count, t.cpmAfterViews! - from));
+    return head >= count ? `${n(count)} views × ${rate(t.standardRateINR!)}` : head > 0 ? `${n(head)} × ${rate(t.standardRateINR!)} + ${n(count - head)} × ${rate(t.rateINR)}` : `${n(count)} views × ${rate(t.rateINR)}`;
+  };
+  if (t.mode === "beyond") return views > t.thresholdViews ? `${formatINR(t.baseINR)} base + ${priced(views - t.thresholdViews, t.thresholdViews).replace(" views", ` views past ${compactViews(t.thresholdViews)}`)}` : `${formatINR(t.baseINR)} base (under ${compactViews(t.thresholdViews)} views)`;
+  if (t.mode === "all") {
+    if (views <= t.thresholdViews || cumulativePaise(views, t) <= BigInt(Math.round(t.baseINR * 100))) return `${formatINR(t.baseINR)} base${views <= t.thresholdViews ? ` (under ${compactViews(t.thresholdViews)} views)` : ""}`;
+    return priced(views);
+  }
+  return priced(views);
+}
+
+/**
+ * The money behind one claim interval, from the reel's whole history: what the reel earns at the claimed views, what
+ * its earlier views are worth under the same terms (what the claim assumes was already paid or claimed), what earlier
+ * claims actually paid, and this claim's amount. Mirrors view_claim_item_amount, so `thisINR` is what approval credits.
+ */
+export function claimItemMoney(item: MoneyItem, rate: number, excluded: number, earlier: EarlierClaimItem[]) {
+  const t = termsOf(item, rate);
+  const from = Number(item.from_views), to = Number(item.to_views);
+  const counted = Math.max(from, to - excluded);
+  const reelTotal = cumulativePaise(counted, t);
+  const before = item.opens_plan ? BigInt(0) : cumulativePaise(from, t);
+  const live = earlier.filter(e => e.status === "Approved" || e.status === "Pending" || e.status === "Hard rejected");
+  const sum = (status: string) => live.filter(e => e.status === status).reduce((total, e) => total + Math.round(e.amountINR * 100), 0) / 100;
+  const paidINR = sum("Approved"), pendingINR = sum("Pending");
+  const hardRejectedViews = live.filter(e => e.status === "Hard rejected").reduce((total, e) => total + e.toViews - e.fromViews, 0);
+  const excludedBefore = live.filter(e => e.status === "Approved").reduce((total, e) => total + e.excludedViews, 0);
+  const beforeINR = inr(before);
+  // Exclusions and hard rejections leave consumed views unpaid on purpose; only otherwise must the two agree.
+  const explained = hardRejectedViews > 0 || excludedBefore > 0;
+  const gapINR = Math.round((beforeINR - paidINR - pendingINR) * 100) / 100;
+  const standard = t.cpmAdjusted && t.standardRateINR ? { ...t, rateINR: t.standardRateINR, cpmAdjusted: false } : undefined;
+  return {
+    countedViews: counted,
+    reelTotalINR: inr(reelTotal),
+    formula: formula(counted, t),
+    beforeINR,
+    thisINR: inr(reelTotal - before),
+    paidINR, pendingINR, hardRejectedViews, excludedBefore,
+    earlier: [...live].sort((a, b) => a.toViews - b.toViews || Date.parse(a.createdAt) - Date.parse(b.createdAt)),
+    /** Set when earlier claims don't add up to what this claim assumes was paid (positive: less was paid). */
+    ...(!explained && Math.abs(gapINR) >= 0.01 ? { gapINR } : {}),
+    ...(standard ? { standardTotalINR: inr(cumulativePaise(counted, standard)), standardThisINR: inr(cumulativePaise(counted, standard) - (item.opens_plan ? BigInt(0) : cumulativePaise(from, standard))) } : {}),
+  };
 }
 
 /** "Plan base ₹200 + ₹49/1K after 10K" for plan intervals; undefined for plain ones. */

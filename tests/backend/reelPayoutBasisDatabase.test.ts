@@ -28,7 +28,7 @@ before(async () => {
     "202610080003_social_auto_sync.sql", "202610080006_instagram_profile_sync.sql", "202610080007_view_payout_claims.sql",
     "202610080008_reel_view_freshness.sql", "202610080009_view_authenticity_review.sql", "202610290001_reel_tracking_window.sql",
     "202610290002_reel_removal.sql", "202610300001_approved_reel_wallet_credit.sql", "202610300002_social_wallet_read_model.sql",
-    "202611030001_creator_payout_plans.sql", "202611110001_reel_cpm_adjustments.sql", "202611110002_reel_cpm_after_views_and_wallet.sql", "202611110003_faster_wallet_read_model.sql", "202611110004_reel_cpm_from_now.sql", "202611170001_reel_payout_basis_switch.sql",
+    "202611030001_creator_payout_plans.sql", "202611110001_reel_cpm_adjustments.sql", "202611110002_reel_cpm_after_views_and_wallet.sql", "202611110003_faster_wallet_read_model.sql", "202611110004_reel_cpm_from_now.sql", "202611170001_reel_payout_basis_switch.sql", "202611170002_pending_claim_amounts_follow_terms.sql",
   ]) await db.exec(await readFile(`supabase/migrations/${name}`, "utf8"));
   await db.exec(`create or replace function public.app_is_admin(p_actor uuid) returns boolean language sql as $$ select p_actor='${admin}'::uuid $$;`);
   await db.exec("grant select on all tables in schema public to service_role");
@@ -179,4 +179,58 @@ test("switching is admin-only, needs a plan reel and is idempotent", async () =>
   assert.equal((await setBasis(post, "cpm")).idempotent, true);
   await db.query("update public.social_account_posts set removed_at=now(),status='rejected' where id=$1", [post]);
   await assert.rejects(setBasis(post, "plan"), /reel_removed/);
+});
+
+const submitClaim = (accountId: string) => scalar<{ id: string; amount_inr: string }>("select to_jsonb(public.submit_view_payout_claim($1,$2)) as value", [worker, accountId]);
+const reviewClaim = (claim: string) => db.query("select public.review_view_payout_claim_authenticity($1,$2,'Approved','Checked insights','organic','[]'::jsonb)", [admin, claim]);
+const claimAmounts = async (claim: string) => {
+  const items = await db.query<{ amount: string }>("select amount_inr::text as amount from public.view_payout_claim_items where claim_id=$1 order by from_views", [claim]);
+  return { claim: Number(await scalar<string>("select amount_inr as value from public.view_payout_claims where id=$1", [claim])), items: items.rows.map(row => Number(row.amount)) };
+};
+const pendingWallet = async (post: string, accountId: string) => Number((await scalar<{ posts: Array<{ pendingClaimINR: number }> }>("select public.social_post_wallet_state($1,$2) as value", [[post], [accountId]])).posts[0].pendingClaimINR);
+
+test("a pending claim's requested amount follows a pay basis switch, so review, wallet and credit agree", async () => {
+  await onPlan();
+  const { id } = await account();
+  const post = await reel(id, 1_000);
+  await approve(post);
+  await setViews(post, 20_000);
+  const claim = await submitClaim(id);
+  assert.deepEqual(await claimAmounts(claim.id), { claim: 780, items: [780] }, "plan: 20K × ₹49 = ₹980, minus the ₹200 base already paid");
+  assert.equal(await pendingWallet(post, id), 780);
+
+  await setBasis(post, "cpm");
+  assert.deepEqual(await claimAmounts(claim.id), { claim: 931, items: [931] }, "plain CPM: views 1K–20K × ₹49");
+  assert.equal(await pendingWallet(post, id), 931, "the creator's pending money matches");
+  await reviewClaim(claim.id);
+  assert.equal(await money(), 980, "₹49 for the first 1K (repriced base) + ₹931 credited");
+
+  // And back: nothing pending now, the credited intervals are repriced instead.
+  await setBasis(post, "plan");
+  assert.equal(await money(), 980, "20K × ₹49 is above the base either way");
+});
+
+test("a pending claim's requested amount follows a lowered CPM", async () => {
+  const { id } = await account();
+  const post = await reel(id, 1_000);
+  await approve(post);
+  await setViews(post, 11_000);
+  const claim = await submitClaim(id);
+  assert.equal((await claimAmounts(claim.id)).claim, 490, "10K × ₹49");
+  await plainCpm(post, 20);
+  assert.deepEqual(await claimAmounts(claim.id), { claim: 200, items: [200] }, "10K × ₹20");
+  await reviewClaim(claim.id);
+  assert.equal(await money(), 20 + 200, "the approval credit (repriced to ₹20) and the claim");
+});
+
+test("a base-only pending claim on a reel switched to CPM keeps its total and can't be approved for ₹0", async () => {
+  await onPlan();
+  const { id } = await account();
+  const post = await reel(id, null, "approved");
+  const claim = await submitClaim(id);
+  assert.deepEqual(await claimAmounts(claim.id), { claim: 200, items: [200] }, "the plan's base, before views are measured");
+  await setBasis(post, "cpm");
+  assert.deepEqual(await claimAmounts(claim.id), { claim: 200, items: [0] }, "the interval is worth ₹0; the claim total can't go to ₹0");
+  assert.equal(await pendingWallet(post, id), 0, "no pending money is shown to the creator");
+  await assert.rejects(reviewClaim(claim.id), /claim_no_eligible_views/);
 });

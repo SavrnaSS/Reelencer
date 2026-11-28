@@ -4,7 +4,8 @@ import { authenticate } from "@/lib/api/auth";
 import { ApiError, databaseError } from "@/lib/api/errors";
 import { withApi } from "@/lib/api/route";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
-import { viewReviewEvidence, type ViewClaimItem, type ViewObservation } from "@/lib/viewPayoutReview";
+import { claimItemMoney, viewReviewEvidence, type EarlierClaimItem, type ViewClaimItem, type ViewObservation } from "@/lib/viewPayoutReview";
+import { formatMoney } from "@/lib/money";
 
 export const GET = withApi({ auth: "user" }, async (req) => {
   const actor = await authenticate(req);
@@ -23,12 +24,30 @@ export const GET = withApi({ auth: "user" }, async (req) => {
     if (!claimResult.data) throw new ApiError(404, "Claim not found.");
     const items = claimResult.data.view_payout_claim_items as ViewClaimItem[];
     const ids = items.map(item => item.post_id);
-    const [posts, measurements] = await Promise.all([
+    const [posts, measurements, history] = await Promise.all([
       sb.from("social_account_posts").select("id,views,status,views_captured_at").in("id", ids),
       sb.from("social_post_measurements").select("post_id,captured_at,views,likes,comments,source").in("post_id", ids).gte("captured_at", new Date(Date.now() - 7 * 86_400_000).toISOString()).order("captured_at", { ascending: false }).limit(3000),
+      // Every other interval of these reels (approval credits are claims too): what was already paid or claimed.
+      sb.from("view_payout_claim_items").select("claim_id,post_id,from_views,to_views,amount_inr,reviewed_amount_inr,excluded_views,opens_plan,claim:view_payout_claims!inner(status,created_at)")
+        .in("post_id", ids).neq("claim_id", reviewClaimId).in("claim.status", ["Approved", "Pending", "Hard rejected"]).order("to_views").limit(5000),
     ]);
-    databaseError(posts.error); databaseError(measurements.error);
-    return NextResponse.json({ evidence: items.map(item => viewReviewEvidence(item, posts.data?.find(post => post.id === item.post_id), (measurements.data ?? []).filter(point => point.post_id === item.post_id) as ViewObservation[])) }, { headers: { "Cache-Control": "no-store" } });
+    databaseError(posts.error); databaseError(measurements.error); databaseError(history.error);
+    const rate = Number(claimResult.data.rate_inr);
+    const earlierOf = (postId: string): EarlierClaimItem[] => (history.data ?? []).filter(row => row.post_id === postId).map(row => {
+      const claim = (Array.isArray(row.claim) ? row.claim[0] : row.claim) as { status: string; created_at: string };
+      return { claimId: String(row.claim_id), status: claim.status, createdAt: claim.created_at, fromViews: Number(row.from_views), toViews: Number(row.to_views),
+        // Approved intervals hold what was credited (after exclusions and later repricing); hard rejections paid nothing.
+        amountINR: claim.status === "Hard rejected" ? 0 : Number(row.reviewed_amount_inr ?? row.amount_inr), excludedViews: Number(row.excluded_views ?? 0), opensPlan: !!row.opens_plan };
+    });
+    return NextResponse.json({ evidence: items.map(item => {
+      const earlier = earlierOf(item.post_id);
+      const evidence = viewReviewEvidence(item, posts.data?.find(post => post.id === item.post_id), (measurements.data ?? []).filter(point => point.post_id === item.post_id) as ViewObservation[]);
+      const money = claimItemMoney(item, rate, 0, earlier);
+      if (money.gapINR !== undefined) evidence.flags.push(money.gapINR > 0
+        ? `Earlier claims paid ${formatMoney(money.paidINR + money.pendingINR)} for this reel's first ${money.earlier.at(-1)?.toViews.toLocaleString("en-IN") ?? 0} views, ${formatMoney(money.gapINR)} less than this claim assumes (${formatMoney(money.beforeINR)}). Check the reel's history before approving.`
+        : `Earlier claims paid ${formatMoney(money.paidINR + money.pendingINR)} for this reel, ${formatMoney(-money.gapINR)} more than this claim assumes (${formatMoney(money.beforeINR)}). Check the reel's history before approving.`);
+      return { ...evidence, earlier };
+    }) }, { headers: { "Cache-Control": "no-store" } });
   }
   let quote = null;
   if (accountId) {
