@@ -1083,3 +1083,49 @@ test('creators can delete their own account: access stops, purge is scheduled on
   assert.equal((await scalar<{status:string}>("select public.moderate_worker($1,$2,'restore','Creator asked to restore the account') as value",[admin,self])).status,'active');
   assert.equal(await scalar<boolean>('select active as value from public.profiles where id=$1',[self]),true);
 });
+
+test('admins can permanently remove a linked account: tracking data goes, payout history and wallet credits stay, the handle stays blocked', async () => {
+  const currentOwner = await scalar<string>('select user_id as value from public.admin_owner');
+  await db.query("select public.configure_admin_owner($1,'operator@example.test','Test Admin',$2)", [admin, currentOwner]);
+  await db.exec("insert into public.gigs(id,title,company,workload,payout,payout_type) values('removal-gig','Removal','Test','Reels','₹100','Per 1k Views')");
+  const code = await scalar<string>('select worker_code as value from public.profiles where id=$1', [worker]);
+  const application = await scalar<string>("insert into public.gig_applications(gig_id,worker_code,status) values('removal-gig',$1,'Accepted') returning id as value", [code]);
+  const account = await scalar<string>("insert into public.linked_social_accounts(application_id,gig_id,worker_code,platform,handle) values($1,'removal-gig',$2,'Instagram','Remove.Me') returning id as value", [application, code]);
+  const post = await scalar<string>("insert into public.social_account_posts(account_id,url,status,views,source) values($1,'https://www.instagram.com/reel/REMOVE1/','approved',1500,'profile') returning id as value", [account]);
+  await db.query("update public.social_account_posts set views_captured_at=now(), views_source='screenshot' where id=$1", [post]);
+  await db.query("insert into public.social_account_snapshots(account_id,followers) values($1,1200)", [account]);
+  const claim = await scalar<{ id: string }>('select public.submit_view_payout_claim($1,$2) as value', [worker, account]);
+
+  // A pending claim has to be reviewed first.
+  await assert.rejects(db.query("select public.remove_linked_account($1,$2,'Remove.Me','duplicate','')", [admin, account]), /pending_claim/);
+  const credit = await scalar<{ work_item_id: string }>("select public.review_view_payout_claim_authenticity($1,$2,'Approved','Reviewed','organic',$3) as value", [admin, claim.id, []]);
+
+  await db.query("insert into public.social_account_posts(account_id,url,status,views) values($1,'https://www.instagram.com/reel/UNRELATED/','rejected',900)", [account]);
+  const preview = await scalar<{ reels: number; claims: number; pendingClaims: number; checkIns: number; claimsCreditedINR: number; approvedReels: number; rejectedReels: number; waitingReels: number }>('select public.linked_account_removal_preview($1,$2) as value', [admin, account]);
+  assert.deepEqual([preview.reels, preview.approvedReels, preview.rejectedReels, preview.waitingReels, preview.claims, preview.pendingClaims, preview.checkIns, Number(preview.claimsCreditedINR)], [2, 1, 1, 0, 1, 0, 1, 150]);
+  await assert.rejects(db.query('select public.linked_account_removal_preview($1,$2)', [worker, account]), /forbidden/);
+  await assert.rejects(db.query("select public.remove_linked_account($1,$2,'Remove.Me','duplicate','')", [worker, account]), /forbidden/);
+  await assert.rejects(db.query("select public.remove_linked_account($1,$2,'someone.else','duplicate','')", [admin, account]), /confirmation_mismatch/);
+  await assert.rejects(db.query("select public.remove_linked_account($1,$2,'Remove.Me','because','')", [admin, account]), /invalid_reason/);
+
+  const removed = await scalar<{ reels: number; claims: number; creditedINR: number; removalId: string }>("select public.remove_linked_account($1,$2,'@remove.me','off_brief','Posted unrelated reels') as value", [admin, account]);
+  assert.deepEqual([removed.reels, removed.claims, Number(removed.creditedINR)], [2, 1, 150]);
+  assert.equal(await scalar<number>('select count(*)::int as value from public.linked_social_accounts where id=$1', [account]), 0);
+  assert.equal(await scalar<number>('select count(*)::int as value from public.social_account_posts where id=$1', [post]), 0);
+  assert.equal(await scalar<number>('select count(*)::int as value from public.social_post_measurements where post_id=$1', [post]), 0);
+  assert.equal(await scalar<number>('select count(*)::int as value from public.social_account_snapshots where account_id=$1', [account]), 0);
+  // Payout history and the creator's money are untouched.
+  const kept = (await db.query<{ account_id: string | null; account_handle: string; status: string }>('select account_id,account_handle,status from public.view_payout_claims where id=$1', [claim.id])).rows[0];
+  assert.deepEqual(kept, { account_id: null, account_handle: 'Remove.Me', status: 'Approved' });
+  assert.equal(await scalar<number>('select count(*)::int as value from public.view_payout_claim_items where claim_id=$1 and post_id is null', [claim.id]), 1);
+  assert.equal(Number(await scalar<string>("select reward_inr as value from public.work_items where id=$1 and status='Approved'", [credit.work_item_id])), 150);
+  assert.equal(await scalar<string>("select details->>'reason' as value from public.audit_events where action='linked_account_removed' and resource_id=$1", [account]), 'off_brief');
+
+  // The same handle can't be linked again, in any letter case or with an @, until the team unblocks it.
+  const again = application;
+  await assert.rejects(db.query("insert into public.linked_social_accounts(application_id,gig_id,worker_code,platform,handle) values($1,'removal-gig',$2,'instagram','@REMOVE.ME')", [again, code]), /social_account_removed/);
+  await assert.rejects(db.query('select public.unblock_removed_social_account($1,$2)', [worker, removed.removalId]), /forbidden/);
+  await db.query('select public.unblock_removed_social_account($1,$2)', [admin, removed.removalId]);
+  await db.query("insert into public.linked_social_accounts(application_id,gig_id,worker_code,platform,handle) values($1,'removal-gig',$2,'Instagram','Remove.Me')", [again, code]);
+  assert.equal(await scalar<boolean>("select has_function_privilege('authenticated','public.remove_linked_account(uuid,uuid,text,text,text,boolean)','execute') as value"), false);
+});

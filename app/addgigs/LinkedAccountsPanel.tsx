@@ -43,6 +43,7 @@ import { summarizeAccountEarnings } from "@/lib/creatorEarnings";
 
 const rupees = (amount: number) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 }).format(amount);
 import AccountRequestsQueue from "./AccountRequestsQueue";
+import { RemoveAccountDialog, RemovedAccountsDialog, type RemovalResult } from "./LinkedAccountRemoval";
 import PlatformGlyph from "../dashboard/PlatformGlyph";
 import { Banner, ConfirmDialog, EmptyState, ICONS, Icon, SectionLabel, Spinner, StatusChip, btnGhost, btnIcon, btnPrimary, cardClass, fieldClass, formatDate, formatDateTime } from "./adminUi";
 
@@ -399,17 +400,20 @@ function AccountDetail({
   screenshotReader,
   onChange,
   onBack,
+  onRemoved,
 }: {
   account: LinkedSocialAccount;
   now: number;
   screenshotReader: boolean;
   onChange: (next: LinkedSocialAccount) => void;
   onBack?: () => void;
+  onRemoved: (result: RemovalResult) => void;
 }) {
   const platform = accountPlatformFor(account.platform);
   const [chartMetric, setChartMetric] = useState<SnapshotMetric>("followers");
   const [postEditor, setPostEditor] = useState<{ post: SocialPost | null } | null>(null);
   const [reportMissing, setReportMissing] = useState(false);
+  const [removing, setRemoving] = useState(false);
   // Bulk approvals finish out of order: each one builds on the latest account, not the one it started from.
   const latestAccount = useRef(account);
   useEffect(() => { latestAccount.current = account; }, [account]);
@@ -539,6 +543,11 @@ function AccountDetail({
             <option value="paused">Paused</option>
             <option value="unlinked">Unlinked</option>
           </select>
+          <button type="button" onClick={() => setRemoving(true)} className="col-span-2 inline-flex h-9 w-full items-center justify-center gap-1.5 rounded-[10px] border border-[#f0c6c1] bg-white text-[#b42318] transition hover:bg-[#fdf0ef] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#b42318]/30 sm:w-9 sm:flex-none" title="Remove permanently" aria-label={`Remove @${account.handle} permanently`}>
+            <Icon d={ICONS.trash} />
+            <span className="text-[12.5px] font-semibold sm:hidden">Remove permanently</span>
+          </button>
+          {removing ? <RemoveAccountDialog accountId={account.id} handle={account.handle} onClose={() => setRemoving(false)} onRemoved={(result) => { setRemoving(false); onRemoved(result); }} /> : null}
         </div>
       </header>
 
@@ -881,6 +890,18 @@ export default function LinkedAccountsPanel({ isDesktop, adminId }: { isDesktop:
   }, [accounts, filter, query, now]);
 
   const selected = visible.find((a) => a.id === selectedId) ?? (isDesktop ? visible[0] : undefined);
+  const [removedNotice, setRemovedNotice] = useState<RemovalResult | null>(null);
+  const [showRemoved, setShowRemoved] = useState(false);
+  const removeFromList = (result: RemovalResult) => {
+    window.dispatchEvent(new Event("admin-overview-refresh"));
+    invalidateCollectionSync();
+    updateSaved(previous => linkedAccountsData({
+      accounts: (previous?.accounts ?? accounts ?? []).filter(account => account.id !== result.accountId),
+      screenshotReader: previous?.screenshotReader ?? screenshotReader,
+    }));
+    setSelectedId(null);
+    setRemovedNotice(result);
+  };
   const update = (next: LinkedSocialAccount) => {
     window.dispatchEvent(new Event("admin-overview-refresh"));
     invalidateCollectionSync();
@@ -904,11 +925,25 @@ export default function LinkedAccountsPanel({ isDesktop, adminId }: { isDesktop:
             Linked accounts refresh automatically on their own schedules. Track connection health, upcoming retries and the last successful reading. Add private insights from screenshots or check-ins; creators see saved updates in their dashboard.
           </p>
         </div>
-        <button type="button" className={`${btnGhost} self-start sm:self-auto`} onClick={refreshAll} disabled={loading}>
-          {loading ? <Spinner className="border-[#1a201c]/20 border-t-[#1a201c]" /> : <Icon d={ICONS.refresh} />}
-          Refresh
-        </button>
+        <div className="flex gap-2 self-start sm:self-auto">
+          <button type="button" className={btnGhost} onClick={() => setShowRemoved(true)}>
+            <Icon d={ICONS.trash} />
+            Removed
+          </button>
+          <button type="button" className={btnGhost} onClick={refreshAll} disabled={loading}>
+            {loading ? <Spinner className="border-[#1a201c]/20 border-t-[#1a201c]" /> : <Icon d={ICONS.refresh} />}
+            Refresh
+          </button>
+        </div>
       </div>
+      {showRemoved ? <RemovedAccountsDialog onClose={() => setShowRemoved(false)} /> : null}
+      {removedNotice ? (
+        <Banner tone="success" onDismiss={() => setRemovedNotice(null)}>
+          Removed @{removedNotice.handle} permanently: {removedNotice.reels} reel{removedNotice.reels === 1 ? "" : "s"} and {removedNotice.checkIns} check-in{removedNotice.checkIns === 1 ? "" : "s"} deleted.
+          {" "}₹{Number(removedNotice.creditedINR).toLocaleString("en-IN")} in wallet credits and {removedNotice.claims} claim{removedNotice.claims === 1 ? "" : "s"} kept.
+          {removedNotice.blockRelink ? " The handle is blocked from being linked again." : ""}
+        </Banner>
+      ) : null}
 
       <AccountRequestsQueue adminId={adminId} onLinked={() => {
         invalidateCollectionSync();
@@ -1003,7 +1038,7 @@ export default function LinkedAccountsPanel({ isDesktop, adminId }: { isDesktop:
           </ul>
           <div ref={detailRef} className="min-w-0 scroll-mt-20">
             {selected ? (
-              <AccountDetail key={selected.id} account={selected} now={now} screenshotReader={screenshotReader} onChange={update} onBack={isDesktop ? undefined : () => setSelectedId(null)} />
+              <AccountDetail key={selected.id} account={selected} now={now} screenshotReader={screenshotReader} onChange={update} onRemoved={removeFromList} onBack={isDesktop ? undefined : () => setSelectedId(null)} />
             ) : (
               <p className="hidden rounded-[14px] border border-dashed border-[#e3e5e1] px-4 py-10 text-center text-[13px] text-[#7a827c] xl:block">Select an account to record its numbers.</p>
             )}

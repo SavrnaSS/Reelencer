@@ -30,6 +30,8 @@ export async function linkSocialAccount(
   if (error?.code === "42P10" || error?.code === "42703") ({ error } = await sb.from("linked_social_accounts").upsert(row, { onConflict: "application_id", ignoreDuplicates: true }));
   if (error) {
     if (MISSING_TABLE.has(error.code ?? "")) return false;
+    // The team permanently removed this handle and blocked it: the application is approved, but the account isn't linked.
+    if (error.message?.includes("social_account_removed")) return false;
     throw new Error(`Could not link the social account (${error.code ?? "unknown"}).`);
   }
   return true;

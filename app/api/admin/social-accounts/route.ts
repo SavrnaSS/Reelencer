@@ -7,6 +7,7 @@ import { withApi } from "@/lib/api/route";
 import { deleteSnapshot, removePost, restorePost, resumePostViews, recordSnapshot, recoveredAccountView, reviewPost, setAccountStatus, setPostCpm, setPostPayoutBasis, syncAccountNow, upsertPost } from "@/lib/api/socialAccounts";
 import { reportMissingAccountProfile, restoreAccountProfile } from "@/lib/api/accountProfileRecovery";
 import { CPM_REASON_IDS } from "@/lib/cpmAdjustments";
+import { REMOVAL_REASONS, listRemovedAccounts, removalPreview, removeLinkedAccount, unblockRemovedAccount } from "@/lib/api/linkedAccountRemoval";
 
 // Admin writes for linked accounts: insight check-ins, per-reel results, pause/unlink.
 
@@ -66,6 +67,17 @@ const actions = z.discriminatedUnion("action", [
   z.object({ action: z.enum(["remove_post", "delete_post"]), id: z.uuid(), reason: z.string().max(300).optional(), silent: z.boolean().optional() }),
   z.object({ action: z.literal("restore_post"), id: z.uuid() }),
   z.object({ action: z.literal("status"), accountId: z.uuid(), status: z.enum(["active", "paused", "unlinked"]) }),
+  z.object({ action: z.literal("removal_preview"), accountId: z.uuid() }),
+  z.object({
+    action: z.literal("remove_account"),
+    accountId: z.uuid(),
+    confirmHandle: z.string().trim().min(1).max(121),
+    reason: z.enum(REMOVAL_REASONS),
+    note: z.string().max(500).optional(),
+    blockRelink: z.boolean(),
+  }),
+  z.object({ action: z.literal("removed_accounts") }),
+  z.object({ action: z.literal("unblock_removed"), removalId: z.uuid() }),
 ]);
 
 export const POST = withApi({ auth: "admin", rateLimit: 120 }, async (req) => {
@@ -109,5 +121,13 @@ export const POST = withApi({ auth: "admin", rateLimit: 120 }, async (req) => {
     case "status":
       await setAccountStatus(body.accountId, body.status);
       return NextResponse.json({ ok: true }, { headers: NO_STORE_HEADERS });
+    case "removal_preview":
+      return NextResponse.json({ preview: await removalPreview(actor.user.id, body.accountId) }, { headers: NO_STORE_HEADERS });
+    case "remove_account":
+      return NextResponse.json({ removed: await removeLinkedAccount(actor.user.id, body) }, { headers: NO_STORE_HEADERS });
+    case "removed_accounts":
+      return NextResponse.json({ removed: await listRemovedAccounts() }, { headers: NO_STORE_HEADERS });
+    case "unblock_removed":
+      return NextResponse.json(await unblockRemovedAccount(actor.user.id, body.removalId), { headers: NO_STORE_HEADERS });
   }
 });

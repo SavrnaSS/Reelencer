@@ -181,7 +181,7 @@ export default function ViewPayoutClaims({ accountId, admin = false }: { account
                     </div>
                     <p className="mt-0.5 text-[12px] text-[#616a64]">
                       {views(claim.views)} claimed views at {money(claim.rate_inr)} / 1K
-                      {admin ? ` · ${claim.worker?.display_name || "Worker"} (${claim.worker?.worker_code || claim.worker_id}) · @${claim.account?.handle || "account"}${claim.account?.gig?.title ? ` · ${claim.account.gig.title}` : ""}` : ""}
+                      {admin ? ` · ${claim.worker?.display_name || "Worker"} (${claim.worker?.worker_code || claim.worker_id}) · @${claim.account?.handle || claim.account_handle || "account"}${claim.account ? "" : claim.account_handle ? " (removed)" : ""}${claim.account?.gig?.title ? ` · ${claim.account.gig.title}` : ""}` : ""}
                     </p>
                   </div>
                   <time className="text-[11.5px] text-[#8a928c]" dateTime={claim.created_at} title={new Date(claim.created_at).toLocaleString()}>
