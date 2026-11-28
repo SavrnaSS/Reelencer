@@ -3,7 +3,7 @@ import { z } from "zod";
 import { withApi } from "@/lib/api/route";
 import { authenticate } from "@/lib/api/auth";
 import { ApiError } from "@/lib/api/errors";
-import { approveApplication, listApplications, rejectApplication, resendAccess, type ApplicationScope } from "@/lib/api/brandApplications";
+import { approveApplication, listApplications, rejectApplication, resendAccess, setBrandAccess, type ApplicationScope } from "@/lib/api/brandApplications";
 
 const SCOPES: ApplicationScope[] = ["pending", "approved", "rejected", "all"];
 
@@ -15,13 +15,13 @@ export const GET = withApi({ auth: "admin" }, async (req) => {
 
 const actionInput = z.object({
   id: z.uuid(),
-  action: z.enum(["approve", "reject", "resend"]),
+  action: z.enum(["approve", "reject", "resend", "suspend", "reactivate"]),
   note: z.string().trim().max(1000).default(""),
   publishCampaign: z.boolean().default(true),
   funding: z.enum(["unfunded", "invoiced", "funded"]).default("invoiced"),
 }).strict();
 
-/** Approve (creates the brand's account, profile and first campaign), reject, or resend the sign-in link. */
+/** Approve (creates the brand's account, profile and first campaign), reject, resend the sign-in link, or suspend / reactivate access. */
 export const POST = withApi({ auth: "admin", rateLimit: 60 }, async (req) => {
   const actor = await authenticate(req);
   const parsed = actionInput.safeParse(await req.json());
@@ -29,5 +29,6 @@ export const POST = withApi({ auth: "admin", rateLimit: 60 }, async (req) => {
   const body = parsed.data;
   if (body.action === "approve") return NextResponse.json(await approveApplication(req, actor.user.id, body.id, { publish: body.publishCampaign, funding: body.funding, note: body.note }));
   if (body.action === "reject") return NextResponse.json(await rejectApplication(req, actor.user.id, body.id, body.note));
+  if (body.action === "suspend" || body.action === "reactivate") return NextResponse.json(await setBrandAccess(actor.user.id, body.id, body.action === "suspend" ? "suspended" : "active", body.note));
   return NextResponse.json(await resendAccess(req, body.id));
 });

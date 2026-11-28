@@ -22,6 +22,7 @@ type QueueCampaign = Omit<CampaignView, "summary"> & {
 export default function BrandStudioQueues() {
   const [tab, setTab] = useState<"applications" | "campaigns">("applications");
   const [pendingApplications, setPendingApplications] = useState<number | undefined>(undefined);
+  const [brandFilter, setBrandFilter] = useState<{ id: string; name: string } | null>(null);
   return (
     <div className="space-y-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
@@ -29,15 +30,18 @@ export default function BrandStudioQueues() {
           <h1 className="text-[20px] font-semibold tracking-[-0.01em] text-[#1a201c]">Brand Studio</h1>
           <p className="text-[13px] text-[#616a64]">Approve new brands, then the campaigns they launch.</p>
         </div>
-        <FilterTabs label="Brand Studio queue" value={tab} onChange={setTab} tabs={[{ id: "applications", label: "Applications", count: pendingApplications }, { id: "campaigns", label: "Campaigns" }]} />
+        <FilterTabs label="Brand Studio queue" value={tab} onChange={(next) => { setTab(next); if (next === "applications") setBrandFilter(null); }} tabs={[{ id: "applications", label: "Applications", count: pendingApplications }, { id: "campaigns", label: "Campaigns" }]} />
       </div>
-      {tab === "applications" ? <BrandApplicationQueue onPendingChange={setPendingApplications} /> : <BrandCampaignQueue />}
+      {tab === "applications"
+        ? <BrandApplicationQueue onPendingChange={setPendingApplications} onViewCampaigns={(brand) => { setBrandFilter(brand); setTab("campaigns"); }} />
+        : <BrandCampaignQueue brand={brandFilter} onClearBrand={() => setBrandFilter(null)} />}
     </div>
   );
 }
 
-function BrandCampaignQueue() {
-  const [scope, setScope] = useState<"review" | "all">("review");
+function BrandCampaignQueue({ brand, onClearBrand }: { brand: { id: string; name: string } | null; onClearBrand: () => void }) {
+  // Coming from an approved brand shows all of that brand's campaigns, not just the review queue.
+  const [scope, setScope] = useState<"review" | "all">(brand ? "all" : "review");
   const [data, setData] = useState<{ pending: number; campaigns: QueueCampaign[] } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -54,6 +58,7 @@ function BrandCampaignQueue() {
   }, [scope]);
 
   useEffect(() => { void load(); }, [load]);
+  const visible = (data?.campaigns ?? []).filter((c) => !brand || c.brand?.id === brand.id);
 
   return (
     <div className="space-y-4">
@@ -67,10 +72,16 @@ function BrandCampaignQueue() {
         </div>
       ) : null}
       {!data && !error ? <AdminSectionLoading label="Loading brand campaigns" /> : null}
-      {data && !data.campaigns.length ? (
-        <Card><EmptyState title={scope === "review" ? "No campaigns waiting" : "No brand campaigns yet"} description="New submissions from Brand Studio appear here." /></Card>
+      {brand ? (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-[#e3e7e1] bg-white px-4 py-2.5 text-[13px] text-[#3c4a42]">
+          <span>Showing campaigns from <span className="font-semibold text-[#1a201c]">{brand.name}</span></span>
+          <Button size="sm" variant="plain" onClick={onClearBrand}>Show all brands</Button>
+        </div>
       ) : null}
-      {data?.campaigns.map((c) => <ReviewCard key={c.id} campaign={c} onDone={() => void load()} />)}
+      {data && !visible.length ? (
+        <Card><EmptyState title={brand ? `No ${scope === "review" ? "campaigns waiting" : "submitted campaigns"} from ${brand.name}` : scope === "review" ? "No campaigns waiting" : "No brand campaigns yet"} description={brand ? "Drafts the brand hasn't submitted stay private to them." : "New submissions from Brand Studio appear here."} /></Card>
+      ) : null}
+      {visible.map((c) => <ReviewCard key={c.id} campaign={c} onDone={() => void load()} />)}
     </div>
   );
 }

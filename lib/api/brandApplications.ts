@@ -157,14 +157,86 @@ export async function listApplications(scope: ApplicationScope) {
   const [rows, pending, approved, rejected] = await Promise.all([query, count("pending"), count("approved"), count("rejected")]);
   databaseError(rows.error);
   for (const result of [pending, approved, rejected]) databaseError(result.error);
+  const list = (rows.data ?? []) as ApplicationRow[];
+  const activity = await brandActivity(list.map((row) => row.brand_id).filter((id): id is string => !!id));
   return {
     pending: pending.count ?? 0,
     counts: { pending: pending.count ?? 0, approved: approved.count ?? 0, rejected: rejected.count ?? 0 },
-    applications: ((rows.data ?? []) as ApplicationRow[]).map((row) => ({
+    applications: list.map((row) => ({
       ...statusView(row), website: row.website, category: row.category, logoUrl: row.logo_url, phone: row.phone,
       monthlyBudget: row.monthly_budget, goals: row.goals, campaign: row.campaign, brandId: row.brand_id, campaignId: row.campaign_id,
+      brand: row.brand_id ? activity.get(row.brand_id) ?? null : null,
     })),
   };
+}
+
+/** What an approved brand has done since: sign-in, campaigns by status, and payments. */
+export type BrandActivity = {
+  status: "active" | "suspended";
+  lastSignInAt: string | null;
+  campaigns: Record<string, number> & { total: number };
+  latestCampaign: { id: string; title: string; status: string; updatedAt: string } | null;
+  firstCampaignAt: string | null;
+  firstLaunchAt: string | null;
+  paidINR: number;
+  firstPaidAt: string | null;
+  liveBudgetINR: number;
+};
+
+async function brandActivity(brandIds: string[]): Promise<Map<string, BrandActivity>> {
+  const out = new Map<string, BrandActivity>();
+  if (!brandIds.length) return out;
+  const sb = supabaseAdmin();
+  const [brands, campaigns, payments] = await Promise.all([
+    sb.from("brand_accounts").select("id,user_id,status").in("id", brandIds),
+    sb.from("brand_campaigns").select("id,brand_id,title,status,budget_inr,created_at,updated_at,launched_at").in("brand_id", brandIds).order("updated_at", { ascending: false }).limit(2000),
+    sb.from("campaign_payments").select("brand_id,amount_inr,paid_at,created_at").in("brand_id", brandIds).eq("status", "succeeded").limit(2000),
+  ]);
+  databaseError(brands.error);
+  databaseError(campaigns.error);
+  databaseError(payments.error);
+  // Last sign-in comes from the auth user. A lookup that fails only hides that one detail.
+  const signIns = new Map<string, string | null>();
+  await Promise.all(((brands.data ?? []) as Array<{ id: string; user_id: string }>).map(async (brand) => {
+    const { data } = await sb.auth.admin.getUserById(brand.user_id).catch(() => ({ data: null }));
+    signIns.set(brand.id, data?.user?.last_sign_in_at ?? null);
+  }));
+  const earliest = (a: string | null, b: string | null) => (!a ? b : !b ? a : a < b ? a : b);
+  for (const brand of (brands.data ?? []) as Array<{ id: string; status: "active" | "suspended" }>) {
+    const own = ((campaigns.data ?? []) as Array<{ id: string; brand_id: string; title: string; status: string; budget_inr: number; created_at: string; updated_at: string; launched_at: string | null }>).filter((c) => c.brand_id === brand.id);
+    const paid = ((payments.data ?? []) as Array<{ brand_id: string; amount_inr: number; paid_at: string | null; created_at: string }>).filter((p) => p.brand_id === brand.id);
+    const counts: BrandActivity["campaigns"] = { total: own.length };
+    for (const c of own) counts[c.status] = (counts[c.status] ?? 0) + 1;
+    out.set(brand.id, {
+      status: brand.status,
+      lastSignInAt: signIns.get(brand.id) ?? null,
+      campaigns: counts,
+      latestCampaign: own[0] ? { id: own[0].id, title: own[0].title, status: own[0].status, updatedAt: own[0].updated_at } : null,
+      firstCampaignAt: own.reduce<string | null>((first, c) => earliest(first, c.created_at), null),
+      firstLaunchAt: own.reduce<string | null>((first, c) => earliest(first, c.launched_at), null),
+      paidINR: Math.round(paid.reduce((sum, p) => sum + Number(p.amount_inr), 0) * 100) / 100,
+      firstPaidAt: paid.reduce<string | null>((first, p) => earliest(first, p.paid_at ?? p.created_at), null),
+      liveBudgetINR: own.filter((c) => c.status === "live").reduce((sum, c) => sum + Number(c.budget_inr), 0),
+    });
+  }
+  return out;
+}
+
+/** Suspends or restores an approved brand's Brand Studio access (enforced on every brand request by requireBrand). */
+export async function setBrandAccess(actorId: string, applicationId: string, status: "active" | "suspended", note: string) {
+  const sb = supabaseAdmin();
+  const { data: application, error } = await sb.from("brand_applications").select("id,status,brand_id").eq("id", applicationId).maybeSingle();
+  databaseError(error);
+  if (!application) throw new ApiError(404, "Application not found.", "not_found");
+  if (application.status !== "approved" || !application.brand_id) throw new ApiError(409, "Only approved brands have an account to suspend.", "invalid_transition");
+  const updated = await sb.from("brand_accounts").update({ status, updated_at: new Date().toISOString() }).eq("id", application.brand_id).select("id,status").maybeSingle();
+  databaseError(updated.error);
+  if (!updated.data) throw new ApiError(404, "Brand account not found.", "not_found");
+  await sb.from("audit_events").insert({
+    actor_id: actorId, action: status === "suspended" ? "brand_account_suspended" : "brand_account_reactivated", resource_id: application.brand_id,
+    details: { applicationId, note: note.slice(0, 500) },
+  }).then(() => undefined, () => undefined);
+  return { status: updated.data.status as "active" | "suspended" };
 }
 
 /**
