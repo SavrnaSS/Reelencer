@@ -13,7 +13,11 @@ export type AdminLiveKind =
   | "work_items"
   | "gig_applications"
   | "gig_assignments"
-  | "gig_account_credentials";
+  | "gig_account_credentials"
+  | "brand_applications"
+  | "brand_campaigns"
+  | "campaign_payments"
+  | "brand_accounts";
 export type AdminLiveState = "connecting" | "live" | "offline";
 
 type Change = Set<AdminLiveKind> | null;

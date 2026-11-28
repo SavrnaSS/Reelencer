@@ -39,7 +39,9 @@ type QueueData = { pending: number; counts?: { pending: number; approved: number
  * Brand Studio applications: waiting ones to review, plus the approved and rejected history. Approving creates the
  * brand's account, profile and first campaign, and emails a sign-in link.
  */
-export default function BrandApplicationQueue({ onPendingChange, onViewCampaigns }: { onPendingChange?: (count: number) => void; onViewCampaigns?: (brand: { id: string; name: string }) => void }) {
+export default function BrandApplicationQueue({ revision = 0, counts: liveCounts, onChanged, onViewCampaigns }: {
+  revision?: number; counts?: { pending: number; approved: number; rejected: number }; onChanged?: () => void; onViewCampaigns?: (brand: { id: string; name: string }) => void;
+}) {
   const [scope, setScope] = useState<Scope>("pending");
   const [data, setData] = useState<QueueData | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -53,16 +55,16 @@ export default function BrandApplicationQueue({ onPendingChange, onViewCampaigns
       const body = await response.json().catch(() => null);
       if (!response.ok) throw new Error(body?.error ?? "Couldn't load brand applications.");
       setData(body);
-      onPendingChange?.(body.pending ?? 0);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "Couldn't load brand applications.");
     }
-  }, [onPendingChange, scope]);
+  }, [scope]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void load(); }, [load, revision]);
 
   const changeScope = (next: Scope) => { setData(null); setScope(next); };
-  const counts = data?.counts;
+  // The live counts lead; the list's own counts fill in until they arrive.
+  const counts = liveCounts ?? data?.counts;
   const q = query.trim().toLowerCase();
   const shown = (data?.applications ?? []).filter((a) => !q || `${a.companyName} ${a.contactName} ${a.email} ${a.website} ${a.category}`.toLowerCase().includes(q));
   const empty = {
@@ -119,7 +121,7 @@ export default function BrandApplicationQueue({ onPendingChange, onViewCampaigns
         <Card><EmptyState title={q ? "No matches" : empty.title} description={q ? "Try another name or email." : empty.description} /></Card>
       ) : null}
       {shown.map((a) => a.status === "approved" && a.brand ? (
-        <ApprovedBrandCard key={a.id} application={a} brand={a.brand} onChanged={() => void load()} onViewCampaigns={onViewCampaigns} />
+        <ApprovedBrandCard key={a.id} application={a} brand={a.brand} onChanged={() => { void load(); onChanged?.(); }} onViewCampaigns={onViewCampaigns} />
       ) : (
         <ApplicationCard
           key={a.id}
@@ -128,6 +130,7 @@ export default function BrandApplicationQueue({ onPendingChange, onViewCampaigns
             if (result === "approved") setNotice({ text: `${a.companyName} approved. Their account is ready and a sign-in link was sent to ${a.email}.`, scope: "approved" });
             if (result === "rejected") setNotice({ text: `${a.companyName} rejected. They'll see your note on their status page.`, scope: "rejected" });
             void load();
+            onChanged?.();
           }}
         />
       ))}

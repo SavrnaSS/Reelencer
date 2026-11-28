@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
+import { useAdminLive, type AdminLiveKind } from "@/lib/useAdminLive";
 import { apiFetch } from "@/lib/api/client";
 import AdminSectionLoading from "@/app/_components/AdminSectionLoading";
 import BrandApplicationQueue from "./BrandApplicationQueue";
@@ -19,10 +20,30 @@ type QueueCampaign = Omit<CampaignView, "summary"> & {
 
 /** The team's launch review for campaigns brands built in Brand Studio. Approval publishes the creator gig. */
 /** Brand Studio for the team: applications from new brands, and campaigns waiting to go live. */
+type StudioCounts = { applications: { pending: number; approved: number; rejected: number }; campaigns: { review: number; awaitingPayment: number; live: number } };
+const BRAND_KINDS: AdminLiveKind[] = ["brand_applications", "brand_campaigns", "campaign_payments", "brand_accounts"];
+
 export default function BrandStudioQueues() {
   const [tab, setTab] = useState<"applications" | "campaigns">("applications");
-  const [pendingApplications, setPendingApplications] = useState<number | undefined>(undefined);
+  const [counts, setCounts] = useState<StudioCounts | null>(null);
   const [brandFilter, setBrandFilter] = useState<{ id: string; name: string } | null>(null);
+  // Bumped when the live admin channel reports a brand change: the open list re-reads quietly, keeping its place.
+  const [revision, setRevision] = useState(0);
+
+  // Counts are a convenience; the lists show their own errors.
+  const loadCounts = useCallback(() => apiFetch("/api/admin/brand-studio")
+    .then((response) => (response.ok ? response.json() : null))
+    .then((body: StudioCounts | null) => { if (body) setCounts(body); })
+    .catch(() => undefined), []);
+  useEffect(() => { void loadCounts(); }, [loadCounts]);
+
+  // Realtime when connected; otherwise the shared coordinator polls (and refreshes on returning to the tab).
+  useAdminLive(true, (kinds) => {
+    if (kinds && !BRAND_KINDS.some((kind) => kinds.has(kind))) return;
+    void loadCounts();
+    setRevision((n) => n + 1);
+  }, { refreshOnConnect: false });
+  const changed = () => { void loadCounts(); };
   return (
     <div className="space-y-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
@@ -30,16 +51,18 @@ export default function BrandStudioQueues() {
           <h1 className="text-[20px] font-semibold tracking-[-0.01em] text-[#1a201c]">Brand Studio</h1>
           <p className="text-[13px] text-[#616a64]">Approve new brands, then the campaigns they launch.</p>
         </div>
-        <FilterTabs label="Brand Studio queue" value={tab} onChange={(next) => { setTab(next); if (next === "applications") setBrandFilter(null); }} tabs={[{ id: "applications", label: "Applications", count: pendingApplications }, { id: "campaigns", label: "Campaigns" }]} />
+        <FilterTabs label="Brand Studio queue" value={tab} onChange={(next) => { setTab(next); if (next === "applications") setBrandFilter(null); }} tabs={[{ id: "applications", label: "Applications", count: counts?.applications.pending }, { id: "campaigns", label: "Campaigns", count: counts?.campaigns.review }]} />
       </div>
       {tab === "applications"
-        ? <BrandApplicationQueue onPendingChange={setPendingApplications} onViewCampaigns={(brand) => { setBrandFilter(brand); setTab("campaigns"); }} />
-        : <BrandCampaignQueue brand={brandFilter} onClearBrand={() => setBrandFilter(null)} />}
+        ? <BrandApplicationQueue revision={revision} counts={counts?.applications} onChanged={changed} onViewCampaigns={(brand) => { setBrandFilter(brand); setTab("campaigns"); }} />
+        : <BrandCampaignQueue revision={revision} reviewCount={counts?.campaigns.review} onChanged={changed} brand={brandFilter} onClearBrand={() => setBrandFilter(null)} />}
     </div>
   );
 }
 
-function BrandCampaignQueue({ brand, onClearBrand }: { brand: { id: string; name: string } | null; onClearBrand: () => void }) {
+function BrandCampaignQueue({ brand, onClearBrand, revision, reviewCount, onChanged }: {
+  brand: { id: string; name: string } | null; onClearBrand: () => void; revision: number; reviewCount?: number; onChanged: () => void;
+}) {
   // Coming from an approved brand shows all of that brand's campaigns, not just the review queue.
   const [scope, setScope] = useState<"review" | "all">(brand ? "all" : "review");
   const [data, setData] = useState<{ pending: number; campaigns: QueueCampaign[] } | null>(null);
@@ -57,14 +80,14 @@ function BrandCampaignQueue({ brand, onClearBrand }: { brand: { id: string; name
     }
   }, [scope]);
 
-  useEffect(() => { void load(); }, [load]);
+  useEffect(() => { void load(); }, [load, revision]);
   const visible = (data?.campaigns ?? []).filter((c) => !brand || c.brand?.id === brand.id);
 
   return (
     <div className="space-y-4">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
         <p className="text-[13px] text-[#616a64]">Approving a campaign publishes it as a Content Posting gig at the creator rate.</p>
-        <FilterTabs label="Campaign scope" value={scope} onChange={setScope} tabs={[{ id: "review", label: "Waiting for review", count: data?.pending }, { id: "all", label: "All submitted" }]} />
+        <FilterTabs label="Campaign scope" value={scope} onChange={setScope} tabs={[{ id: "review", label: "Waiting for review", count: reviewCount ?? data?.pending }, { id: "all", label: "All submitted" }]} />
       </div>
       {error ? (
         <div role="alert" className="flex items-center justify-between gap-3 rounded-xl border border-[#f3d19e] bg-[#fff8ec] px-4 py-3 text-[13px] text-[#825317]">
@@ -81,7 +104,7 @@ function BrandCampaignQueue({ brand, onClearBrand }: { brand: { id: string; name
       {data && !visible.length ? (
         <Card><EmptyState title={brand ? `No ${scope === "review" ? "campaigns waiting" : "submitted campaigns"} from ${brand.name}` : scope === "review" ? "No campaigns waiting" : "No brand campaigns yet"} description={brand ? "Drafts the brand hasn't submitted stay private to them." : "New submissions from Brand Studio appear here."} /></Card>
       ) : null}
-      {visible.map((c) => <ReviewCard key={c.id} campaign={c} onDone={() => void load()} />)}
+      {visible.map((c) => <ReviewCard key={c.id} campaign={c} onDone={() => { void load(); onChanged(); }} />)}
     </div>
   );
 }

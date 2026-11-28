@@ -501,6 +501,15 @@ test('payout, wallet, UPI and KYC changes signal only the owner, without row con
   await db.query("delete from public.work_items where public_id='WI-LIVE'");
 });
 
+test('Brand Studio changes signal the live admin console', async () => {
+  await db.exec('truncate realtime.messages');
+  const brand = await scalar<string>("insert into public.brand_accounts(user_id,company_name) values($1,'Live brand') returning id as value",[worker]);
+  await db.query("insert into public.brand_campaigns(brand_id,title,pay_model,cpm_inr,budget_inr,status) values($1,'Live campaign','cpm',61.25,20000,'in_review')",[brand]);
+  const kinds = (await db.query<{ kind: string }>("select payload->>'kind' as kind from realtime.messages where topic='admin:live'")).rows.map((r) => r.kind);
+  assert.ok(kinds.includes('brand_accounts') && kinds.includes('brand_campaigns'), kinds.join(','));
+  await db.query("delete from public.brand_accounts where id=$1",[brand]);
+});
+
 test('admin consoles get one content-free signal per change on the private admin topic', async () => {
   await db.exec('truncate realtime.messages');
   await db.query("update public.upi_configs set payout_day='Tue' where worker_id=$1",[worker]);
