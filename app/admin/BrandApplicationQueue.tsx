@@ -4,9 +4,9 @@ import { useCallback, useEffect, useState } from "react";
 import { apiFetch } from "@/lib/api/client";
 import AdminSectionLoading from "@/app/_components/AdminSectionLoading";
 import { Button, Card, EmptyState, FilterTabs, StatusBadge, formatRelative } from "@/app/dashboard/dashboardUi";
-import { OBJECTIVES, PAY_MODELS, forecastCampaign, type CampaignInput } from "@/lib/brandCampaigns";
-import type { ApplicationStatusView } from "@/lib/api/brandApplications";
-import { formatCount, formatInr, textareaClass } from "@/app/brand/brandUi";
+import { PAY_MODELS, forecastCampaign, type CampaignInput } from "@/lib/brandCampaigns";
+import type { ApplicationScope, ApplicationStatusView } from "@/lib/api/brandApplications";
+import { formatCount, formatInr, inputClass, textareaClass } from "@/app/brand/brandUi";
 
 type QueueApplication = ApplicationStatusView & {
   website: string; category: string; logoUrl: string; phone: string; monthlyBudget: string; goals: string;
@@ -32,11 +32,19 @@ function campaignInput(c: Record<string, unknown>): CampaignInput {
   };
 }
 
-/** Brand Studio applications. Approving creates the brand's account, profile and first campaign, and emails a sign-in link. */
+type Scope = ApplicationScope;
+type QueueData = { pending: number; counts?: { pending: number; approved: number; rejected: number }; applications: QueueApplication[] };
+
+/**
+ * Brand Studio applications: waiting ones to review, plus the approved and rejected history. Approving creates the
+ * brand's account, profile and first campaign, and emails a sign-in link.
+ */
 export default function BrandApplicationQueue({ onPendingChange }: { onPendingChange?: (count: number) => void }) {
-  const [scope, setScope] = useState<"pending" | "all">("pending");
-  const [data, setData] = useState<{ pending: number; applications: QueueApplication[] } | null>(null);
+  const [scope, setScope] = useState<Scope>("pending");
+  const [data, setData] = useState<QueueData | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
+  const [notice, setNotice] = useState<{ text: string; scope?: Scope } | null>(null);
 
   const load = useCallback(async () => {
     setError(null);
@@ -53,27 +61,79 @@ export default function BrandApplicationQueue({ onPendingChange }: { onPendingCh
 
   useEffect(() => { void load(); }, [load]);
 
+  const changeScope = (next: Scope) => { setData(null); setScope(next); };
+  const counts = data?.counts;
+  const q = query.trim().toLowerCase();
+  const shown = (data?.applications ?? []).filter((a) => !q || `${a.companyName} ${a.contactName} ${a.email} ${a.website} ${a.category}`.toLowerCase().includes(q));
+  const empty = {
+    pending: { title: "No applications waiting", description: "New brand applications from /brand appear here." },
+    approved: { title: "No approved brands yet", description: "Brands you approve appear here, with their account and sign-in link." },
+    rejected: { title: "No rejected applications", description: "Applications you reject appear here with your note." },
+    all: { title: "No applications yet", description: "New brand applications from /brand appear here." },
+  }[scope];
+
   return (
     <div className="space-y-4">
-      <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+      <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
         <p className="text-[13px] text-[#616a64]">Brands apply without an account. Approving one creates their account and emails a secure sign-in link.</p>
-        <FilterTabs label="Application scope" value={scope} onChange={setScope} tabs={[{ id: "pending", label: "Waiting", count: data?.pending }, { id: "all", label: "All" }]} />
+        <div className="-mx-1 overflow-x-auto px-1 [scrollbar-width:none]">
+          <FilterTabs
+            label="Application status"
+            value={scope}
+            onChange={changeScope}
+            tabs={[
+              { id: "pending", label: "Waiting", count: counts?.pending ?? data?.pending },
+              { id: "approved", label: "Approved", count: counts?.approved },
+              { id: "rejected", label: "Rejected", count: counts?.rejected },
+              { id: "all", label: "All" },
+            ]}
+          />
+        </div>
       </div>
+
+      {notice ? (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#cfe5c9] bg-[#eef7eb] px-4 py-3 text-[13px] text-[#1f5131]">
+          <span>{notice.text}</span>
+          <div className="flex items-center gap-2">
+            {notice.scope && notice.scope !== scope ? <Button size="sm" onClick={() => { changeScope(notice.scope!); setNotice(null); }}>View</Button> : null}
+            <button type="button" onClick={() => setNotice(null)} aria-label="Dismiss" className="grid h-7 w-7 place-items-center rounded-md text-[16px] hover:bg-white/60">×</button>
+          </div>
+        </div>
+      ) : null}
+
+      {(data?.applications.length ?? 0) > 3 || q ? (
+        <label className="relative block max-w-sm">
+          <span className="sr-only">Search applications</span>
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.9" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#8a958e]" aria-hidden><circle cx="9" cy="9" r="5.5" /><path d="m13.5 13.5 3.5 3.5" strokeLinecap="round" /></svg>
+          <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search brand, contact or email" className={`${inputClass} pl-9`} />
+        </label>
+      ) : null}
+
       {error ? (
         <div role="alert" className="flex items-center justify-between gap-3 rounded-xl border border-[#f3d19e] bg-[#fff8ec] px-4 py-3 text-[13px] text-[#825317]">
           <span>{error}</span><Button size="sm" onClick={() => void load()}>Retry</Button>
         </div>
       ) : null}
       {!data && !error ? <AdminSectionLoading label="Loading brand applications" /> : null}
-      {data && !data.applications.length ? (
-        <Card><EmptyState title={scope === "pending" ? "No applications waiting" : "No applications yet"} description="New brand applications from /brand appear here." /></Card>
+      {data && !shown.length ? (
+        <Card><EmptyState title={q ? "No matches" : empty.title} description={q ? "Try another name or email." : empty.description} /></Card>
       ) : null}
-      {data?.applications.map((a) => <ApplicationCard key={a.id} application={a} onDone={() => void load()} />)}
+      {shown.map((a) => (
+        <ApplicationCard
+          key={a.id}
+          application={a}
+          onDone={(result) => {
+            if (result === "approved") setNotice({ text: `${a.companyName} approved. Their account is ready and a sign-in link was sent to ${a.email}.`, scope: "approved" });
+            if (result === "rejected") setNotice({ text: `${a.companyName} rejected. They'll see your note on their status page.`, scope: "rejected" });
+            void load();
+          }}
+        />
+      ))}
     </div>
   );
 }
 
-function ApplicationCard({ application: a, onDone }: { application: QueueApplication; onDone: () => void }) {
+function ApplicationCard({ application: a, onDone }: { application: QueueApplication; onDone: (result: "approved" | "rejected") => void }) {
   const [note, setNote] = useState("");
   const [publish, setPublish] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
@@ -93,7 +153,7 @@ function ApplicationCard({ application: a, onDone }: { application: QueueApplica
       if (action === "approve" && (!body.emailed || body.publishError)) {
         setMessage({ tone: "error", text: [body.publishError, body.emailed ? null : "Account created, but the email didn't send. Use “Resend sign-in link”."].filter(Boolean).join(" ") });
       }
-      onDone();
+      onDone(action === "approve" ? "approved" : "rejected");
     } catch (cause) {
       setMessage({ tone: "error", text: cause instanceof Error ? cause.message : "That didn't work." });
     } finally {
@@ -123,7 +183,7 @@ function ApplicationCard({ application: a, onDone }: { application: QueueApplica
         ) : null}
       </dl>
       {a.goals ? <p className="mt-3 text-[13px] leading-6 text-[#2a322d]"><span className="font-semibold">Goals:</span> {a.goals}</p> : null}
-      {campaign?.brief ? <p className="mt-2 whitespace-pre-line text-[13px] leading-6 text-[#2a322d]"><span className="font-semibold">Brief ({OBJECTIVES.find((o) => o.id === campaign.objective)?.label}, {campaign.platforms.join(", ")}):</span> {campaign.brief}</p> : null}
+      {campaign?.brief ? <p className="mt-2 whitespace-pre-line text-[13px] leading-6 text-[#2a322d]"><span className="font-semibold">Brief ({campaign.platforms[0]}):</span> {campaign.brief}</p> : null}
 
       {a.status === "pending" ? (
         <div className="mt-4 space-y-3 border-t border-[#eef0ed] pt-4">
@@ -144,7 +204,7 @@ function ApplicationCard({ application: a, onDone }: { application: QueueApplica
         </div>
       ) : (
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-[#eef0ed] pt-4 text-[12.5px] text-[#616a64]">
-          <span>{a.status === "approved" ? `Account created ${formatRelative(a.reviewedAt)}${a.campaignId ? " · first campaign added" : ""}` : `Rejected ${formatRelative(a.reviewedAt)}${a.reviewNote ? `: ${a.reviewNote}` : ""}`}</span>
+          <span>{a.status === "approved" ? `Approved ${formatRelative(a.reviewedAt)} · account created${a.campaignId ? " · first campaign added" : ""}${a.reviewNote ? ` · Note: ${a.reviewNote}` : ""}` : `Rejected ${formatRelative(a.reviewedAt)}${a.reviewNote ? `: ${a.reviewNote}` : ""}`}</span>
           {a.status === "approved" ? <Button size="sm" disabled={!!busy} onClick={() => void act("resend")}>{busy === "resend" ? "Sending…" : "Resend sign-in link"}</Button> : null}
         </div>
       )}

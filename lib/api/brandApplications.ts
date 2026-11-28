@@ -144,17 +144,22 @@ export async function latestApplicationForEmail(email: string | null | undefined
 /* Team side                                                           */
 /* ------------------------------------------------------------------ */
 
-export async function listApplications(scope: "pending" | "all") {
-  let query = supabaseAdmin().from("brand_applications").select("*").order("created_at", { ascending: scope === "pending" }).limit(200);
-  if (scope === "pending") query = query.eq("status", "pending");
-  const [rows, pending] = await Promise.all([
-    query,
-    supabaseAdmin().from("brand_applications").select("id", { count: "exact", head: true }).eq("status", "pending"),
-  ]);
+export type ApplicationScope = "pending" | "approved" | "rejected" | "all";
+
+/** Waiting applications oldest first (the order to review them); reviewed ones newest decision first. */
+export async function listApplications(scope: ApplicationScope) {
+  const sb = supabaseAdmin();
+  let query = sb.from("brand_applications").select("*").limit(200);
+  query = scope === "pending" ? query.eq("status", "pending").order("created_at", { ascending: true })
+    : scope === "all" ? query.order("created_at", { ascending: false })
+    : query.eq("status", scope).order("reviewed_at", { ascending: false, nullsFirst: false });
+  const count = (status: string) => sb.from("brand_applications").select("id", { count: "exact", head: true }).eq("status", status);
+  const [rows, pending, approved, rejected] = await Promise.all([query, count("pending"), count("approved"), count("rejected")]);
   databaseError(rows.error);
-  databaseError(pending.error);
+  for (const result of [pending, approved, rejected]) databaseError(result.error);
   return {
     pending: pending.count ?? 0,
+    counts: { pending: pending.count ?? 0, approved: approved.count ?? 0, rejected: rejected.count ?? 0 },
     applications: ((rows.data ?? []) as ApplicationRow[]).map((row) => ({
       ...statusView(row), website: row.website, category: row.category, logoUrl: row.logo_url, phone: row.phone,
       monthlyBudget: row.monthly_budget, goals: row.goals, campaign: row.campaign, brandId: row.brand_id, campaignId: row.campaign_id,

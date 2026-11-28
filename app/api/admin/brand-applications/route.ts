@@ -3,10 +3,13 @@ import { z } from "zod";
 import { withApi } from "@/lib/api/route";
 import { authenticate } from "@/lib/api/auth";
 import { ApiError } from "@/lib/api/errors";
-import { approveApplication, listApplications, rejectApplication, resendAccess } from "@/lib/api/brandApplications";
+import { approveApplication, listApplications, rejectApplication, resendAccess, type ApplicationScope } from "@/lib/api/brandApplications";
+
+const SCOPES: ApplicationScope[] = ["pending", "approved", "rejected", "all"];
 
 export const GET = withApi({ auth: "admin" }, async (req) => {
-  const scope = new URL(req.url).searchParams.get("scope") === "all" ? "all" : "pending";
+  const requested = new URL(req.url).searchParams.get("scope") as ApplicationScope | null;
+  const scope = requested && SCOPES.includes(requested) ? requested : "pending";
   return NextResponse.json(await listApplications(scope));
 });
 
