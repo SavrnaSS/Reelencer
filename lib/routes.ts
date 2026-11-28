@@ -10,6 +10,9 @@ export function findGigHref(gigId: string, intent: "details" | "apply" = "detail
 // Where creators land after logging in or confirming sign-up: their jobs (applications and assignments).
 export const CREATOR_HOME_HREF = "/dashboard?section=jobs";
 
+// Brand Studio: where brands set up their profile, launch campaigns and watch results.
+export const BRAND_HOME_HREF = "/brand";
+
 export type DashboardSection = "profile" | "dashboard" | "jobs" | "find" | "accounts" | "messages" | "wallet";
 const DASHBOARD_SECTIONS = new Set<DashboardSection>(["profile", "dashboard", "jobs", "find", "accounts", "messages", "wallet"]);
 

@@ -53,13 +53,13 @@ function inspectVideo(file: File): Promise<{ duration: number; width: number; he
 }
 
 /** POSTs with upload progress (fetch can't report it). */
-function uploadWithProgress(file: Blob, name: string, purpose: "sample" | "sample-poster", token: string, onProgress: (ratio: number) => void) {
+function uploadWithProgress(file: Blob, name: string, purpose: "sample" | "sample-poster", token: string, onProgress: (ratio: number) => void, endpoint = "/api/admin/gig-brief-media/upload") {
   return new Promise<string>((resolve, reject) => {
     const form = new FormData();
     form.append("file", file, name);
     form.append("purpose", purpose);
     const xhr = new XMLHttpRequest();
-    xhr.open("POST", "/api/admin/gig-brief-media/upload");
+    xhr.open("POST", endpoint);
     xhr.setRequestHeader("Authorization", `Bearer ${token}`);
     xhr.upload.onprogress = (event) => {
       if (event.lengthComputable) onProgress(event.loaded / event.total);
@@ -84,11 +84,14 @@ export function GigSampleVideosField({
   onChange,
   getToken,
   onBusyChange,
+  uploadEndpoint,
 }: {
   samples: GigSample[];
   onChange: (next: GigSample[] | ((prev: GigSample[]) => GigSample[])) => void;
   getToken: () => Promise<string>;
   onBusyChange?: (busy: boolean) => void;
+  /** Where files go: the admin gig media upload by default; Brand Studio passes its own. */
+  uploadEndpoint?: string;
 }) {
   const [pending, setPending] = useState<Pending[]>([]);
   const [dragging, setDragging] = useState(false);
@@ -125,11 +128,11 @@ export function GigSampleVideosField({
           const meta = await inspectVideo(file);
           if (meta.duration > MAX_SAMPLE_SECONDS + 0.5) throw new Error(`Keep samples under ${MAX_SAMPLE_SECONDS} seconds (this one is ${formatSampleDuration(meta.duration)}).`);
           patch(id, { stage: "uploading" });
-          const url = await uploadWithProgress(file, file.name, "sample", token, (ratio) => patch(id, { progress: ratio * 0.92 }));
+          const url = await uploadWithProgress(file, file.name, "sample", token, (ratio) => patch(id, { progress: ratio * 0.92 }), uploadEndpoint);
           let poster: string | undefined;
           if (meta.poster) {
             patch(id, { stage: "poster" });
-            poster = await uploadWithProgress(meta.poster, `${file.name.replace(/\.[^.]+$/, "")}-poster.jpg`, "sample-poster", token, () => undefined).catch(() => undefined);
+            poster = await uploadWithProgress(meta.poster, `${file.name.replace(/\.[^.]+$/, "")}-poster.jpg`, "sample-poster", token, () => undefined, uploadEndpoint).catch(() => undefined);
           }
           onChange((prev) => [
             ...prev,

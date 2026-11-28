@@ -13,6 +13,7 @@ export type AdminSection =
   | "Payouts"
   | "Feedback"
   | "Email Access"
+  | "Brand Campaigns"
   | GigAdminView;
 
 export type AdminSearchParams = Record<string, string | string[] | undefined>;
@@ -35,6 +36,7 @@ export const ADMIN_NAV_GROUPS: Array<{ label: string; items: AdminNavItem[] }> =
       { id: "kyc-review", label: "KYC review", icon: "shield", attention: "pending verification" },
       { id: "credential-submissions", label: "Credential submissions", icon: "lock", attention: "submitted for review" },
       { id: "linked-accounts", label: "Linked accounts", icon: "link", attention: "need a check-in or reel review" },
+      { id: "Brand Campaigns", label: "Brand Studio", icon: "briefcase", attention: "waiting for review" },
     ],
   },
   {
@@ -59,6 +61,7 @@ const SECTION_SLUGS: Record<AdminSection, string> = {
   Payouts: "payouts",
   Feedback: "feedback",
   "Email Access": "email-access",
+  "Brand Campaigns": "brand-campaigns",
   "create-new-gig": "create-new-gig",
   "gig-listings": "gig-listings",
   applications: "applications",

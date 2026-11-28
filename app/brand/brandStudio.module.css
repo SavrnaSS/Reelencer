@@ -1,0 +1,307 @@
+/*
+ * Brand Studio wears the homepage hero's light theme: mint canvas with a lime glow and a faint masked grid,
+ * deep green ink, serif headlines with a green→teal accent, glassy rounded cards and lime pill actions.
+ * The shared dashboard primitives (Card, Button, MetricTile, FilterTabs) are restyled here by their classes,
+ * the same way the homepage's light theme restyles its sections, so the creator dashboard is untouched.
+ */
+
+.studio {
+  --ink: #0f2d24;
+  --muted: #557063;
+  --lime: #8fe05f;
+  position: relative;
+  isolation: isolate;
+  min-height: 100vh;
+  color: var(--ink);
+  /* A calm working surface: one neutral tone, a faint wash at the very top. */
+  background-color: #f6f7f4;
+  background-image: linear-gradient(180deg, #eef3ea 0, #f6f7f4 22rem);
+}
+
+.grid {
+  position: absolute;
+  inset: 0 0 auto;
+  z-index: -1;
+  height: min(110vh, 60rem);
+  pointer-events: none;
+  background-image:
+    linear-gradient(rgba(15, 45, 36, 0.06) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(15, 45, 36, 0.06) 1px, transparent 1px);
+  background-size: 64px 64px;
+  background-position: center top;
+  -webkit-mask-image: radial-gradient(ellipse 70% 60% at 50% 0%, #000 30%, transparent 100%);
+  mask-image: radial-gradient(ellipse 70% 60% at 50% 0%, #000 30%, transparent 100%);
+}
+
+.serif {
+  font-family: Georgia, "Times New Roman", serif;
+  letter-spacing: -0.015em;
+}
+
+.accent {
+  background: linear-gradient(92deg, #1f6f12 0%, #2f9e3f 45%, #0f9f8f 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+}
+
+.underline path {
+  stroke-dasharray: 1;
+  stroke-dashoffset: 1;
+  animation: draw 0.9s cubic-bezier(0.65, 0, 0.35, 1) 0.35s forwards;
+}
+
+@keyframes draw {
+  to { stroke-dashoffset: 0; }
+}
+
+.nav {
+  background: rgba(247, 251, 244, 0.78);
+  border-bottom: 1px solid rgba(15, 45, 36, 0.07);
+  box-shadow: 0 10px 28px rgba(15, 45, 36, 0.05);
+  -webkit-backdrop-filter: saturate(1.4) blur(14px);
+  backdrop-filter: saturate(1.4) blur(14px);
+}
+
+.lime {
+  background-color: #17251d;
+  color: #ffffff;
+  box-shadow: 0 1px 2px rgba(16, 28, 20, 0.12);
+}
+
+.lime:hover {
+  background-color: #253a2d;
+}
+
+.glass {
+  background: #ffffff;
+  border: 1px solid #e3e7e1;
+  box-shadow: 0 1px 2px rgba(16, 28, 20, 0.04);
+}
+
+.island {
+  background:
+    radial-gradient(26rem 16rem at 100% 0%, rgba(143, 224, 95, 0.22), transparent 70%),
+    radial-gradient(20rem 14rem at 0% 100%, rgba(20, 184, 166, 0.16), transparent 70%),
+    linear-gradient(160deg, #123b30 0%, #0c2a22 100%);
+  box-shadow: 0 30px 60px -30px rgba(12, 42, 34, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.shimmer {
+  position: relative;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.62);
+  border: 1px solid rgba(15, 45, 36, 0.06);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  transform: translateX(-100%);
+  background: linear-gradient(90deg, transparent, rgba(143, 224, 95, 0.16) 45%, rgba(255, 255, 255, 0.7) 55%, transparent);
+  animation: shimmer 1.6s ease-in-out infinite;
+}
+
+@keyframes shimmer {
+  to { transform: translateX(100%); }
+}
+
+.menuIn {
+  animation: menuIn 180ms cubic-bezier(0.2, 0.9, 0.3, 1.15);
+}
+
+@keyframes menuIn {
+  from { opacity: 0; transform: translateY(-6px) scale(0.96); }
+  to { opacity: 1; transform: none; }
+}
+
+/* Sliders: a soft track that fills lime up to the thumb (--fill is set inline, 0–100%). */
+.range {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 28px;
+  background: transparent;
+  cursor: pointer;
+}
+
+.range::-webkit-slider-runnable-track {
+  height: 6px;
+  border-radius: 9999px;
+  background: linear-gradient(#2f7d3a, #2f7d3a) 0 / var(--fill, 0%) 100% no-repeat, #e3e7e1;
+}
+
+.range::-moz-range-track {
+  height: 6px;
+  border-radius: 9999px;
+  background: rgba(15, 45, 36, 0.09);
+}
+
+.range::-moz-range-progress {
+  height: 6px;
+  border-radius: 9999px;
+  background: #2f7d3a;
+}
+
+.range::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  margin-top: -8px;
+  height: 22px;
+  width: 22px;
+  border-radius: 9999px;
+  background: #fff;
+  border: 2px solid #2f7d3a;
+  box-shadow: 0 4px 10px -4px rgba(15, 45, 36, 0.45);
+}
+
+.range::-moz-range-thumb {
+  height: 18px;
+  width: 18px;
+  border-radius: 9999px;
+  background: #fff;
+  border: 2px solid #2f7d3a;
+  box-shadow: 0 4px 10px -4px rgba(15, 45, 36, 0.45);
+}
+
+.range:focus-visible {
+  outline: none;
+}
+
+.range:focus-visible::-webkit-slider-thumb {
+  box-shadow: 0 0 0 4px rgba(143, 224, 95, 0.35);
+}
+
+/* Animations use fill-mode "backwards": once finished, elements drop their transform, so they never stay on a separate
+   layer that paints over an open dropdown below them. */
+/* Step transitions: the new step slides in from the side you're moving towards (--dir: 1 forward, -1 back). */
+.stepIn {
+  animation: stepIn 380ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+@keyframes stepIn {
+  from { opacity: 0; transform: translate3d(calc(var(--dir, 1) * 28px), 0, 0); }
+  to { opacity: 1; transform: none; }
+}
+
+/* Headings rise into place. */
+.fadeUp {
+  animation: fadeUp 360ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+
+@keyframes fadeUp {
+  from { opacity: 0; transform: translate3d(0, 6px, 0); }
+  to { opacity: 1; transform: none; }
+}
+
+/* Fields follow one after another. */
+.stagger > * {
+  animation: fadeUp 420ms cubic-bezier(0.22, 1, 0.36, 1) backwards;
+}
+.stagger > *:nth-child(1) { animation-delay: 40ms; }
+.stagger > *:nth-child(2) { animation-delay: 80ms; }
+.stagger > *:nth-child(3) { animation-delay: 120ms; }
+.stagger > *:nth-child(4) { animation-delay: 160ms; }
+.stagger > *:nth-child(5) { animation-delay: 200ms; }
+.stagger > *:nth-child(6) { animation-delay: 240ms; }
+.stagger > *:nth-child(n + 7) { animation-delay: 280ms; }
+
+/* A gentle nudge when a step can't continue yet. */
+.shake {
+  animation: shake 420ms cubic-bezier(0.36, 0.07, 0.19, 0.97) backwards;
+}
+
+@keyframes shake {
+  10%, 90% { transform: translate3d(-1px, 0, 0); }
+  20%, 80% { transform: translate3d(3px, 0, 0); }
+  30%, 50%, 70% { transform: translate3d(-5px, 0, 0); }
+  40%, 60% { transform: translate3d(5px, 0, 0); }
+}
+
+/* Selected marks pop in. */
+.pop {
+  display: inline-block;
+  animation: pop 260ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
+}
+
+@keyframes pop {
+  from { opacity: 0; transform: scale(0.4); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+/* Progress segments fill from the left. */
+.segment {
+  position: relative;
+  overflow: hidden;
+  background: rgba(15, 45, 36, 0.07);
+}
+
+.segment::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: #2f7d3a;
+  transform-origin: left center;
+  transform: scaleX(var(--fill, 0));
+  transition: transform 520ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Shared dashboard primitives, re-skinned. */
+
+.studio :global(.rounded-xl.border-\[\#e3e5e1\]) {
+  border-radius: 0.875rem;
+  border-color: #e3e7e1;
+  background-color: #ffffff;
+  box-shadow: 0 1px 2px rgba(16, 28, 20, 0.04);
+}
+
+.studio :global([role="tablist"]) {
+  gap: 0.125rem;
+  padding: 0.1875rem;
+  width: fit-content;
+  max-width: 100%;
+  border-radius: 0.625rem;
+  background: #eceee9;
+}
+
+.studio :global([role="tablist"] > [role="tab"]) {
+  border-radius: 0.5rem;
+  color: var(--muted);
+}
+
+.studio :global([role="tablist"] > [role="tab"][aria-selected="true"]) {
+  background: #ffffff;
+  color: #111814;
+  box-shadow: 0 1px 2px rgba(16, 28, 20, 0.1);
+}
+
+/* Card titles: compact sans, like the rest of the product. */
+.studio :global(.rounded-xl.border-\[\#e3e5e1\] h2.text-\[14px\]) {
+  font-size: 15px;
+  font-weight: 600;
+  color: #111814;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .stepIn, .fadeUp, .stagger > *, .shake, .pop {
+    animation: none;
+  }
+
+  .segment::after {
+    transition: none;
+  }
+
+  .menuIn {
+    animation: none;
+  }
+
+  .shimmer::after {
+    animation: none;
+    display: none;
+  }
+
+  .underline path {
+    animation: none;
+    stroke-dashoffset: 0;
+  }
+}

@@ -9,7 +9,7 @@ import { AuthField, AuthShell, AuthSubmit, CarriedEmailCheck, CarriedEmailNote, 
 import { toLegacyRole, type AnyAppRole } from "@/lib/roles";
 import { supabase } from "@/lib/supabaseClient";
 import { friendlyAuthError, isAuthNetworkFailure } from "@/lib/authErrors";
-import { CREATOR_HOME_HREF } from "@/lib/routes";
+import { BRAND_HOME_HREF, CREATOR_HOME_HREF } from "@/lib/routes";
 import { clearAuthEmail, useCarriedEmail } from "@/lib/authEmailHandoff";
 import { ResendConfirmation, requestConfirmationEmail } from "@/app/_components/ResendConfirmation";
 
@@ -47,6 +47,18 @@ function safeNextPath(next: string | null, role: Role) {
   return next;
 }
 
+
+/** Brands without an explicit destination open Brand Studio; everyone else follows safeNextPath. */
+async function destinationAfterSignIn(next: string | null, role: Role) {
+  if (next || role !== "Worker") return safeNextPath(next, role);
+  try {
+    const response = await fetch("/api/brand?probe=1");
+    if (response.ok && (await response.json())?.isBrand === true) return BRAND_HOME_HREF;
+  } catch {
+    // Fall through to the creator home; Brand Studio stays one click away.
+  }
+  return safeNextPath(next, role);
+}
 
 function getNameFromEmail(email: string) {
   const local = email.split("@")[0]?.replace(/[._-]+/g, " ").trim();
@@ -209,7 +221,7 @@ function LoginPageInner() {
         email: session.user.email,
         name: String(session.user.user_metadata?.name ?? session.user.user_metadata?.full_name ?? "").trim(),
       });
-      router.replace(safeNextPath(nextParam, role));
+      router.replace(await destinationAfterSignIn(nextParam, role));
     })();
     return () => {
       alive = false;
@@ -260,7 +272,7 @@ function LoginPageInner() {
         name: String(data.session.user.user_metadata?.name ?? data.session.user.user_metadata?.full_name ?? "").trim(),
       });
       clearAuthEmail();
-      router.replace(safeNextPath(nextParam, role));
+      router.replace(await destinationAfterSignIn(nextParam, role));
     } catch (error) {
       if (isLocalDevHost() && isAuthNetworkFailure(error)) {
         completeDevFallbackSignIn();

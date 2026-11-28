@@ -166,13 +166,13 @@ export function HomeHero({ role, authResolved, findHref, dashboardHref, loginHre
               {v === "brands" ? (
                 <>
                 <div className="flex flex-col gap-3 min-[480px]:flex-row md:max-lg:justify-center">
-                  <a
-                    href="mailto:support@reelencer.com?subject=Creator%20network%20for%20my%20brand"
+                  <Link
+                    href="/brand"
                     className="group inline-flex min-h-14 items-center justify-between gap-5 rounded-full bg-[#8fe05f] py-2 pl-7 pr-2 text-[1rem] font-extrabold text-[#0b1914] shadow-[0_16px_34px_rgba(143,224,95,0.28)] transition hover:-translate-y-0.5 hover:bg-[#9ae86a] hover:shadow-[0_20px_40px_rgba(143,224,95,0.36)]"
                   >
-                    Get your creator network
+                    Launch a campaign
                     <ArrowBadge />
-                  </a>
+                  </Link>
                   <button
                     type="button"
                     onClick={() => onScrollTo("#solution", "How It Works")}

@@ -4,6 +4,8 @@ import { apiFetch as fetch } from "@/lib/api/client";
 import React, { useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import { supabase } from "@/lib/supabaseClient";
+import { BRAND_HOME_HREF, CREATOR_HOME_HREF } from "@/lib/routes";
+import { hasBrandIntent } from "@/lib/brandIntent";
 
 type StepState = "pending" | "active" | "done" | "error";
 type ProgressStep = { id: string; label: string; state: StepState };
@@ -103,7 +105,8 @@ export default function PostLoginPage() {
       }
       setActiveStep(3);
       setMsg("Redirecting to your dashboard...");
-      router.replace(payload.redirectTo);
+      // Someone who started from "I'm a brand" finishes sign-up in Brand Studio rather than the creator dashboard.
+      router.replace(payload.role === "Worker" && payload.redirectTo === CREATOR_HOME_HREF && hasBrandIntent() ? BRAND_HOME_HREF : payload.redirectTo);
     }
 
     void run();

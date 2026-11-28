@@ -31,6 +31,7 @@ import { currentWorkerRecords, workerAccessStatus } from "@/lib/adminWorkerDirec
 import { useAdminCachedResource } from "@/lib/useAdminCachedResource";
 import { ADMIN_OVERVIEW_CACHE_KEY, isAdminOverviewCounts, type AdminOverviewCounts } from "@/lib/adminOverview";
 
+const BrandCampaignQueue = dynamic(() => import("./BrandCampaignQueue"), { loading: () => <AdminSectionLoading label="Loading brand campaigns" /> });
 const GigAdminConsole = dynamic(() => import("@/app/addgigs/GigAdminConsole"), {
   loading: () => <AdminSectionLoading />,
 });
@@ -1101,6 +1102,8 @@ function AdminConsole({ adminId }: { adminId: string }) {
   });
   const [gigSectionCounts, setGigSectionCounts] = useState<Partial<Record<GigAdminView, number>>>({});
   const isGigSection = isGigAdminSection(activeSection);
+  // Sections that load their own records instead of the worker snapshot.
+  const ownsItsData = isGigSection || activeSection === "Brand Campaigns";
   const setActiveSection = useCallback((section: AdminSection) => {
     sectionRef.current = section;
     setActiveSectionState(section);
@@ -1366,9 +1369,9 @@ function AdminConsole({ adminId }: { adminId: string }) {
 
   // initial load
   useEffect(() => {
-    if (!mounted || isGigSection || activeSection === "Overview") return;
+    if (!mounted || ownsItsData || activeSection === "Overview") return;
     loadSnapshot();
-  }, [mounted, loadSnapshot, today, isGigSection, activeSection]);
+  }, [mounted, loadSnapshot, today, ownsItsData, activeSection]);
 
   const loadFeedback = useCallback(async () => {
     setFeedbackLoading(true);
@@ -1436,7 +1439,7 @@ function AdminConsole({ adminId }: { adminId: string }) {
       void refreshOverviewCounts({ afterCurrent: true });
     }
     // Gig tools own their visible data; avoid loading the worker snapshot behind them.
-    if (isGigSection || activeSection === "Overview") return;
+    if (ownsItsData || activeSection === "Overview") return;
     if (!kinds) {
       void loadSnapshot();
       if (activeSection === "Workers") void refreshLinkedAccounts({ force: true, afterCurrent: true });
@@ -2489,11 +2492,11 @@ function AdminConsole({ adminId }: { adminId: string }) {
                 >
                   <Icon name="refresh" className="h-[18px] w-[18px]" />
                 </button>
-                {!isGigSection && !isWorkerSection && activeSection !== "Overview" && <Button variant="secondary" onClick={openCreateWorker} title="Create worker" className="px-2.5 sm:px-3.5">
+                {!ownsItsData && !isWorkerSection && activeSection !== "Overview" && <Button variant="secondary" onClick={openCreateWorker} title="Create worker" className="px-2.5 sm:px-3.5">
                   <Icon name="plus" className="h-4 w-4" />
                   <span className="hidden sm:inline">Worker</span>
                 </Button>}
-                {!isGigSection && !isWorkerSection && activeSection !== "Overview" && <Button variant="primary" onClick={openCreateAccount} title="Create account" className="px-2.5 sm:px-3.5">
+                {!ownsItsData && !isWorkerSection && activeSection !== "Overview" && <Button variant="primary" onClick={openCreateAccount} title="Create account" className="px-2.5 sm:px-3.5">
                   <Icon name="plus" className="h-4 w-4" />
                   <span className="hidden sm:inline">Account</span>
                 </Button>}
@@ -2535,14 +2538,15 @@ function AdminConsole({ adminId }: { adminId: string }) {
                 setActiveSection(section);
               }}
             />}
-            {!isGigSection && activeSection !== "Overview" && !snapshotLoaded && <AdminSectionLoading label="Loading admin records" />}
-            {!isGigSection && activeSection !== "Overview" && snapshotError && (
+            {activeSection === "Brand Campaigns" && <BrandCampaignQueue />}
+            {!ownsItsData && activeSection !== "Overview" && !snapshotLoaded && <AdminSectionLoading label="Loading admin records" />}
+            {!ownsItsData && activeSection !== "Overview" && snapshotError && (
               <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[#f3d19e] bg-[#fff8ec] px-4 py-3 text-[13px] text-[#825317]">
                 <span>{snapshotError}</span>
                 <button type="button" onClick={refresh} className="rounded-lg border border-current px-3 py-1.5 font-semibold focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-current">Retry</button>
               </div>
             )}
-            <div hidden={isGigSection || activeSection === "Overview" || !snapshotLoaded} className="space-y-5">
+            <div hidden={ownsItsData || activeSection === "Overview" || !snapshotLoaded} className="space-y-5">
             {/* Workers */}
             {activeSection === "Workers" && (
               <>

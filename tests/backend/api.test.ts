@@ -104,6 +104,21 @@ test('public sign-up, resend and password reset validate input before touching a
   assert.equal(crossSite.status,403);
 });
 
+test('public brand applications reject bad tokens and invalid applications before database access',async()=>{
+  const mod=await import(pathToFileURL(path.resolve('app/api/brand/applications/route.ts')).href);
+  requests.length=0;
+  const status:Response=await mod.GET(req('/api/brand/applications?token=short','GET'),ctx);
+  assert.equal(status.status,404);
+  const invalid:Response=await mod.POST(req('/api/brand/applications','POST',JSON.stringify({companyName:'x',contactName:'y',email:'nope'})),ctx);
+  assert.equal(invalid.status,400);
+  const access=await import(pathToFileURL(path.resolve('app/api/brand/applications/access/route.ts')).href);
+  const noToken:Response=await access.POST(req('/api/brand/applications/access','POST',JSON.stringify({})),ctx);
+  assert.equal(noToken.status,400);
+  const badToken:Response=await access.POST(req('/api/brand/applications/access','POST',JSON.stringify({token:'short'})),ctx);
+  assert.equal(badToken.status,404);
+  assert.equal(requests.length,0,'No database access for invalid public brand application calls');
+});
+
 test('every private API method rejects unauthenticated calls before database access',async()=>{
   let checked=0;
   for(const file of await routeFiles('app/api')) {
@@ -111,7 +126,7 @@ test('every private API method rejects unauthenticated calls before database acc
     const mod=await import(pathToFileURL(path.resolve(file)).href);
     for(const method of ['GET','POST','PUT','PATCH','DELETE']) {
       if(typeof mod[method]!=='function') continue;
-      if(['/api/auth/logout','/api/auth/signup','/api/auth/resend','/api/auth/password-reset','/api/gig-inbox/ingest','/api/gig-inbox/poll','/api/health','/api/health/ready','/api/[...path]','/api/email/unsubscribe'].includes(route) || (route==='/api/gigs' && method==='GET') || (route==='/api/webhooks/resend' && method==='POST'))continue;
+      if(['/api/auth/logout','/api/auth/signup','/api/auth/resend','/api/auth/password-reset','/api/gig-inbox/ingest','/api/gig-inbox/poll','/api/health','/api/health/ready','/api/[...path]','/api/email/unsubscribe','/api/brand/applications','/api/brand/applications/access'].includes(route) || (route==='/api/gigs' && method==='GET') || (route==='/api/webhooks/resend' && method==='POST'))continue;
       requests.length=0;
       const result:Response=await mod[method](req(route,method),ctx);
       assert.equal(result.status,401,method+' '+route);

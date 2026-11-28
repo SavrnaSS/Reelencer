@@ -4,6 +4,7 @@ import { apiFetch as fetch } from "@/lib/api/client";
 import { useEffect } from "react";
 import { supabase } from "@/lib/supabaseClient";
 import { clearCreatorDeviceCache } from "@/lib/creatorDeviceCache";
+import { clearApplicationToken, clearBrandIntent, rememberKnownBrand } from "@/lib/brandIntent";
 
 const LS_KEYS = { AUTH: "igops:auth", LOGOUT_AT: "igops:logoutAt" } as const;
 
@@ -13,6 +14,10 @@ export default function LogoutPage() {
 
     const run = () => {
       clearCreatorDeviceCache();
+      // Brand Studio's device hints (last brand, application status link) belong to the person signing out.
+      rememberKnownBrand(null);
+      clearApplicationToken();
+      clearBrandIntent();
       try {
         window.localStorage.removeItem(LS_KEYS.AUTH);
         window.localStorage.setItem(LS_KEYS.LOGOUT_AT, JSON.stringify({ at: Date.now() }));

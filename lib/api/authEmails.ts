@@ -33,7 +33,7 @@ export async function limitAuthMail(email: string, route: string) {
  * Origin for links in account emails. In development the request's own origin is always right (a configured
  * NEXT_PUBLIC_SITE_URL is easily a stale port); in production the configured public URL wins.
  */
-function siteUrl(req: NextRequest) {
+export function siteUrl(req: NextRequest) {
   const origin = new URL(req.url).origin;
   if (process.env.NODE_ENV !== "production") return origin;
   const configured = String(process.env.NEXT_PUBLIC_SITE_URL || process.env.APP_URL || process.env.NEXT_PUBLIC_APP_URL || "").trim();
@@ -45,7 +45,7 @@ function confirmLink(site: string, tokenHash: string, type: string) {
 }
 
 /** Development only: when mail can't be sent, print the link so sign-up can still be finished locally. */
-function logLinkForDev(to: string, link: string) {
+export function logLinkForDev(to: string, link: string) {
   if (process.env.NODE_ENV === "production") return;
   console.info(`\n[dev] Email link for ${to} (mail delivery failed):\n${link}\n`);
 }
