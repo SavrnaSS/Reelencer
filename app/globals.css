@@ -8114,7 +8114,8 @@ html[data-home-theme="light"] .rx-popover-head {
 /* A select drawn inside its own styled field (e.g. the admin gig picker): the field supplies the border and
    background, so the skin's select styling must not paint over it. */
 .ops-dashboard-skin select.ops-bare-select,
-select.ops-bare-select {
+.ops-dashboard-skin input.ops-bare-select,
+.ops-bare-select {
   background: transparent !important;
   border-color: transparent !important;
   box-shadow: none !important;
