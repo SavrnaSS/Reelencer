@@ -3476,7 +3476,7 @@ export default function GigAdminConsole({
             )}
             {appDrawer === "whatsapp" && (
               <WhatsAppAutoInviteDrawer
-                gigs={gigs.map((g) => ({ id: String(g.id), title: g.title, company: g.company, status: g.status }))}
+                gigs={gigs.map((g) => ({ id: String(g.id), title: g.title, company: g.company, status: g.status, applicants: applicantsByGig.get(String(g.id)) ?? 0, postedAt: g.createdAt ?? g.postedAt }))}
                 onClose={() => setAppDrawer(null)}
               />
             )}
