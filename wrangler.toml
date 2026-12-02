@@ -8,6 +8,7 @@ GIG_INGEST_URL = "https://reelencer.com/api/gig-inbox/ingest"
 SOCIAL_SYNC_URL = "https://reelencer.com/api/jobs/social-sync"
 WORKER_PURGE_URL = "https://reelencer.com/api/jobs/worker-purge"
 AUTO_WITHDRAWAL_URL = "https://reelencer.com/api/jobs/auto-withdrawals"
+WHATSAPP_INVITES_URL = "https://reelencer.com/api/jobs/whatsapp-invites"
 
 [triggers]
 crons = ["* * * * *"]

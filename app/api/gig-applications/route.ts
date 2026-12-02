@@ -1,7 +1,8 @@
 import { withApi } from "@/lib/api/route";
 import { authenticate, workerFilter } from "@/lib/api/auth";
 import { ApiError, databaseError } from "@/lib/api/errors";
-import { NextResponse } from "next/server";
+import { NextResponse, after } from "next/server";
+import { deliverWhenDue, enqueueAutoInvite } from "@/lib/api/whatsappInvites";
 import { resolveWorkerUserId } from "@/lib/api/work";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { decodePublicWorkerName, sendContentPostingSetupMail } from "@/lib/api/accountSetup";
@@ -163,6 +164,15 @@ async function handlePOST(req: Request) {
       };
     }
 
+    // The gig's WhatsApp group invite goes out automatically after its configured delay (50 s by default).
+    // Short delays are sent by this request after responding; the every-minute job covers the rest and any miss.
+    try {
+      const queued = await enqueueAutoInvite(sb, { id: String(data.id), gigId: String(data.gig_id) });
+      if (queued?.inline) after(() => deliverWhenDue(String(data.id), queued.dueAt));
+    } catch (error) {
+      console.error(JSON.stringify({ event: "whatsapp_invite_enqueue_failed", applicationId: String(data.id), message: error instanceof Error ? error.message : "unknown" }));
+    }
+
     return NextResponse.json({ ...responsePayload, mailStatus }, { headers: NO_STORE_HEADERS });
   } catch (error) {
     if (error instanceof ApiError) throw error;
@@ -191,6 +201,9 @@ async function handlePATCH(req: Request) {
     return NextResponse.json({ error: error instanceof Error ? error.message : "Invalid payload" }, { status: 400, headers: NO_STORE_HEADERS });
   }
 }
+
+// Leaves room for a just-submitted application's WhatsApp invite to be sent ~50 s later (see after() above).
+export const maxDuration = 60;
 
 export const GET = withApi({ auth: "user" }, handleGET);
 
