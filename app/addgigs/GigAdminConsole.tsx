@@ -3178,14 +3178,14 @@ function GigAdminConsole({
                   {/* Gig picker: a native select (keyboard and screen-reader friendly) dressed as a labelled field. */}
                   <div className="flex min-w-0 flex-1 items-center gap-1.5">
                     <label
-                      className={`group relative flex h-9 min-w-0 flex-1 items-center rounded-[10px] border bg-[#fff] shadow-[0_1px_2px_rgba(26,32,28,0.06)] transition-colors focus-within:ring-2 focus-within:ring-[#1f2b24]/20 hover:border-[#c4cac3] ${selectedGigId === "All" ? "border-[#d9ddd8]" : "border-[#9fd5b2] bg-[#f6fbf7]"}`}
+                      className={`group relative flex h-9 min-w-0 flex-1 items-center overflow-hidden rounded-[10px] border bg-[#fff] shadow-[0_1px_2px_rgba(26,32,28,0.06)] transition-colors focus-within:ring-2 focus-within:ring-[#1f2b24]/20 hover:border-[#c4cac3] ${selectedGigId === "All" ? "border-[#d9ddd8]" : "border-[#9fd5b2] bg-[#f6fbf7]"}`}
                     >
                       <span className="pointer-events-none flex shrink-0 items-center gap-1.5 pl-2.5 text-[12px] font-medium text-[#8a928c]">
                         <Icon d={ICONS.briefcase} className={`h-4 w-4 ${selectedGigId === "All" ? "" : "text-[#1f9d55]"}`} />
                         <span className="hidden @[30rem]:inline">Gig</span>
                       </span>
                       <select
-                        className="h-full min-w-0 flex-1 cursor-pointer appearance-none truncate bg-transparent pl-2 pr-8 text-[13px] font-semibold text-[#1a201c] outline-none"
+                        className="ops-bare-select h-full min-w-0 flex-1 cursor-pointer appearance-none truncate rounded-none border-0 bg-transparent pl-2 pr-8 text-[13px] font-semibold text-[#1a201c] outline-none"
                         value={selectedGigId}
                         onChange={(e) => {
                           setSelectedGigId(e.target.value as string);
