@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import { accountPlatformFor, type RemovedAccountRecord } from "@/lib/accountSetup";
+import { accountPlatformFor, handleBlocked, type RemovedAccountRecord } from "@/lib/accountSetup";
 import { REMOVAL_REASON_OPTIONS, removalHeadline } from "@/lib/linkedAccountRemovalCopy";
 import { Button, Icon as UiIcon, cx } from "./dashboardUi";
 import PlatformGlyph from "./PlatformGlyph";
@@ -55,6 +55,89 @@ const shortDate = (value: string) => {
   return Number.isNaN(date.getTime()) || date.getTime() === 0 ? "" : date.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 };
 
+/** Small padlock for a blocked handle. */
+function LockGlyph({ className = "h-3 w-3" }: { className?: string }) {
+  return (
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" className={className} aria-hidden="true">
+      <rect x="5" y="11" width="14" height="9" rx="2" />
+      <path d="M8 11V8a4 4 0 0 1 8 0v3" />
+    </svg>
+  );
+}
+
+/**
+ * What to do while the gig has no account. A blocked handle gets its own wording: the creator is told plainly the
+ * old account can't come back and is walked to a fresh one, with the three setup steps at a glance.
+ */
+function RelinkCard({ item, blocked, removals, onRelink }: { item: RemovedAccountItem; blocked: boolean; removals: number; onRelink: () => void }) {
+  const platform = accountPlatformFor(item.gigPlatform || item.platform);
+  const pending = item.pending;
+  const fresh = blocked || removals > 1;
+  const title = pending ? `@${pending.handle} is in review` : `Link a ${fresh ? "fresh" : "new"} ${platform.label} account`;
+  const body = pending
+    ? pending.changesRequested
+      ? `The team asked for a change before approving it for ${item.gigTitle}.`
+      : `It replaces @${item.handle} on ${item.gigTitle}. Once approved, it shows here with its reels and earnings.`
+    : blocked
+      ? `You're still approved for ${item.gigTitle}. The Reelencer team blocked @${item.handle}, so it can't be linked again. Set up a fresh account used only for this gig's content to keep earning.`
+      : removals > 1
+        ? `You're still approved for ${item.gigTitle}. @${item.handle} was removed ${removals} times, so link a fresh account used only for this gig's content.`
+        : `You're still approved for ${item.gigTitle}. Link an account dedicated to gig content to keep earning. @${item.handle} can be reused only once it meets the gig norms.`;
+  return (
+    <section aria-label={title} className={cx("overflow-hidden rounded-2xl border bg-white", blocked && !pending ? "border-[#f0d3cf]" : "border-[#e3e5e1]")}>
+      <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:gap-4 sm:p-5">
+        <span className={cx("relative flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ring-1", pending ? "bg-[#f5f9fd] text-[#1f4a73] ring-[#d7e4f3]" : "bg-[#f1f3f0] text-[#1a201c] ring-[#e3e5e1]")}>
+          <PlatformGlyph platform={platform} />
+          {blocked && !pending ? (
+            <span className="absolute -bottom-1 -right-1 flex h-[18px] w-[18px] items-center justify-center rounded-full bg-[#b42318] text-white ring-2 ring-white">
+              <LockGlyph className="h-2.5 w-2.5" />
+            </span>
+          ) : null}
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <h3 className="text-[14.5px] font-semibold text-[#1a201c]">{title}</h3>
+            <span className={cx("rounded-full px-2 py-0.5 text-[11px] font-semibold", pending ? pending.changesRequested ? "bg-[#fdf0d2] text-[#6b4a05]" : "bg-[#e0ecf8] text-[#1f4a73]" : "bg-[#eef1ed] text-[#2b5d4a]")}>
+              {pending ? (pending.changesRequested ? "Changes requested" : "With the team") : "Approval kept"}
+            </span>
+            {blocked && !pending ? (
+              <span className="inline-flex max-w-full items-center gap-1 rounded-full bg-[#fdf0ef] px-2 py-0.5 text-[11px] font-semibold text-[#b42318]">
+                <LockGlyph />
+                <span className="truncate">@{item.handle} blocked</span>
+              </span>
+            ) : null}
+          </div>
+          <p className="mt-0.5 text-[12.5px] leading-5 text-[#616a64]">{body}</p>
+        </div>
+        {!pending || pending.changesRequested ? (
+          <Button variant="primary" className="w-full shrink-0 sm:w-auto" onClick={onRelink}>
+            {pending ? "Update account" : fresh ? "Link a fresh account" : "Link account"}
+          </Button>
+        ) : (
+          <Button className="w-full shrink-0 sm:w-auto" onClick={onRelink}>View status</Button>
+        )}
+      </div>
+      {fresh && !pending ? (
+        <ol className="grid grid-cols-1 gap-px border-t border-[#eef0ec] bg-[#eef0ec] min-[520px]:grid-cols-3">
+          {[
+            { title: `Create a fresh ${platform.label} account`, body: "Only gig content: no personal posts or reposts." },
+            { title: "Add your code to its bio", body: "Shown on the gig page when you start." },
+            { title: "Enter its username", body: "We verify it, then the team approves it." },
+          ].map((step, index) => (
+            <li key={step.title} className="flex gap-2.5 bg-[#fafbf9] px-4 py-2.5 sm:px-5">
+              <span className="mt-px flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#1f2b24] text-[10.5px] font-bold text-white">{index + 1}</span>
+              <span className="min-w-0">
+                <span className="block text-[12.5px] font-semibold leading-5 text-[#1a201c]">{step.title}</span>
+                <span className="block text-[11.5px] leading-4 text-[#7a827c]">{step.body}</span>
+              </span>
+            </li>
+          ))}
+        </ol>
+      ) : null}
+    </section>
+  );
+}
+
 const REASON_LABEL = Object.fromEntries(REMOVAL_REASON_OPTIONS.map((r) => [r.id, r.label])) as Record<string, string>;
 const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] ?? "th"}`;
 
@@ -66,6 +149,7 @@ function RemovalBanner({ group, onDismiss, onRelink }: { group: BannerGroup; onD
   const { latest, records } = group;
   const handles = [...new Set(records.map((r) => r.handle.toLowerCase()))];
   const repeated = records.length > 1;
+  const blocked = handleBlocked(records, latest.handle);
   const title = handles.length > 1
     ? `${handles.length} accounts were permanently removed${latest.gigTitle ? ` from ${latest.gigTitle}` : ""}`
     : `@${latest.handle} was permanently removed${latest.gigTitle ? ` from ${latest.gigTitle}` : ""}`;
@@ -79,6 +163,7 @@ function RemovalBanner({ group, onDismiss, onRelink }: { group: BannerGroup; onD
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
             <p className="min-w-0 text-[14px] font-semibold leading-5 text-[#1a201c]">{title}</p>
             {repeated ? <span className="shrink-0 rounded-full bg-[#fbe7c2] px-2 py-0.5 text-[11px] font-semibold text-[#7a4a0c]">Removed {records.length}×</span> : null}
+            {blocked ? <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#fdf0ef] px-2 py-0.5 text-[11px] font-semibold text-[#b42318]"><LockGlyph />Blocked</span> : null}
           </div>
           <p className="mt-0.5 text-[12.5px] leading-5 text-[#5f4407]">
             {removalHeadline(latest.reason, latest.handle, latest.gigTitle)}{" "}
@@ -86,7 +171,7 @@ function RemovalBanner({ group, onDismiss, onRelink }: { group: BannerGroup; onD
           </p>
           <p className="mt-1.5 text-[12px] leading-5 text-[#7a6a43]">
             {shortDate(latest.removedAt) ? `${repeated ? `Latest removal ${shortDate(latest.removedAt)}, the ${ordinal(records.length)} on this gig` : `Removed ${shortDate(latest.removedAt)}`}. ` : ""}
-            {latest.blockRelink ? `@${latest.handle} can't be linked again.` : repeated ? `Linking @${latest.handle} again isn't recommended: use a fresh account dedicated to this gig.` : `@${latest.handle} can be linked again once it meets the gig norms.`}
+            {blocked ? `@${latest.handle} has been blocked by the Reelencer team and can't be linked again: link a fresh account, dedicated to this gig, to keep earning.` : repeated ? `Linking @${latest.handle} again isn't recommended: use a fresh account dedicated to this gig.` : `@${latest.handle} can be linked again once it meets the gig norms.`}
             {" "}Think it&apos;s a mistake? Contact Reelencer support within 7 days.
           </p>
 
@@ -112,7 +197,7 @@ function RemovalBanner({ group, onDismiss, onRelink }: { group: BannerGroup; onD
 
           {group.relinkable && !group.pending ? (
             <div className="mt-3 flex flex-wrap gap-2">
-              <Button size="sm" variant="primary" onClick={onRelink}>Link a new account</Button>
+              <Button size="sm" variant="primary" onClick={onRelink}>{blocked || repeated ? "Link a fresh account" : "Link a new account"}</Button>
               <Button size="sm" onClick={onDismiss}>Got it</Button>
             </div>
           ) : null}
@@ -145,40 +230,10 @@ export default function RemovedAccountNotices({ items, userId, onRelink }: { ite
       {banners.map((group) => <RemovalBanner key={group.gigId} group={group} onDismiss={() => dismiss(group)} onRelink={() => { dismiss(group); onRelink(group.gigId); }} />)}
 
       {relinkCards.map((item) => {
-        const platform = accountPlatformFor(item.gigPlatform || item.platform);
-        const pending = item.pending;
+        const history = items.filter((other) => other.gigId === item.gigId);
         return (
-          <section key={`relink-${item.gigId}`} aria-label={`Link a new account for ${item.gigTitle}`} className="flex flex-col gap-3 rounded-2xl border border-[#e3e5e1] bg-white p-4 sm:flex-row sm:items-center sm:p-5">
-            <span className={cx("flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ring-1", pending ? "bg-[#f5f9fd] text-[#1f4a73] ring-[#d7e4f3]" : "bg-[#f1f3f0] text-[#1a201c] ring-[#e3e5e1]")}>
-              <PlatformGlyph platform={platform} />
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                <h3 className="text-[14.5px] font-semibold text-[#1a201c]">
-                  {pending ? `@${pending.handle} is in review` : `Link a new ${platform.label} account`}
-                </h3>
-                <span className={cx("rounded-full px-2 py-0.5 text-[11px] font-semibold", pending ? pending.changesRequested ? "bg-[#fdf0d2] text-[#6b4a05]" : "bg-[#e0ecf8] text-[#1f4a73]" : "bg-[#eef1ed] text-[#2b5d4a]")}>
-                  {pending ? (pending.changesRequested ? "Changes requested" : "With the team") : "Approval kept"}
-                </span>
-              </div>
-              <p className="mt-0.5 text-[12.5px] leading-5 text-[#616a64]">
-                {pending
-                  ? pending.changesRequested
-                    ? `The team asked for a change before approving it for ${item.gigTitle}.`
-                    : `It replaces @${item.handle} on ${item.gigTitle}. Once approved, it shows here with its reels and earnings.`
-                  : `You're still approved for ${item.gigTitle}. Link an account dedicated to gig content to keep earning. @${item.handle} ${item.blockRelink ? "can't be reused" : "can be reused only once it meets the gig norms"}.`}
-              </p>
-            </div>
-            {!pending || pending.changesRequested ? (
-              <Button variant="primary" className="w-full shrink-0 sm:w-auto" onClick={() => onRelink(item.gigId)}>
-                {pending ? "Update account" : "Link account"}
-              </Button>
-            ) : (
-              <Button className="w-full shrink-0 sm:w-auto" onClick={() => onRelink(item.gigId)}>
-                View status
-              </Button>
-            )}
-          </section>
+          <RelinkCard key={`relink-${item.gigId}`} item={item} blocked={handleBlocked(history, item.handle)}
+            removals={history.filter((other) => other.handle.toLowerCase() === item.handle.toLowerCase()).length} onRelink={() => onRelink(item.gigId)} />
         );
       })}
     </div>

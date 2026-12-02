@@ -10,8 +10,10 @@ import {
   accountPlatformFor,
   blockedRemovedHandle,
   canReadBio,
+  handleBlocked,
   latestPrimaryRemoval,
   needsRelink,
+  readRemovedAccounts,
   removedHandleMessage,
   instructionLines,
   isPlatformProfileUrl,
@@ -396,14 +398,14 @@ function RelinkNotice({ removal, gigTitle, compact = false }: { removal: Removed
     return (
       <p className="flex items-start gap-2 border-b border-[#ecdcb4] bg-[#fdf9ef] px-4 py-2.5 text-[12px] leading-5 text-[#6b4a05] @md:px-5">
         <UiIcon.Shield className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-        <span>Replacing @{removal.handle}, which was removed{date ? ` on ${date}` : ""}. Your new account is reviewed before your reels are tracked again.</span>
+        <span>Replacing @{removal.handle}, which was removed{date ? ` on ${date}` : ""}{removal.blockRelink ? " and blocked" : ""}. Your new account is reviewed before your reels are tracked again.</span>
       </p>
     );
   }
   const tips = [
     "Use an account only for gig content: no personal posts, reposts or unrelated reels.",
     "Follow the gig brief in every reel: topic, format, length, hook, caption, hashtags and tags.",
-    removal.blockRelink ? `@${removal.handle} can't be linked again, so it has to be a different account.` : `You can reuse @${removal.handle} only once it meets the gig norms.`,
+    removal.blockRelink ? `The Reelencer team blocked @${removal.handle}, so it can't be linked again: set up a fresh account instead.` : `You can reuse @${removal.handle} only once it meets the gig norms.`,
   ];
   return (
     <div role="note" className="mx-4 mt-4 overflow-hidden rounded-xl border border-[#ecdcb4] bg-[#fdf9ef] @md:mx-5">
@@ -412,7 +414,10 @@ function RelinkNotice({ removal, gigTitle, compact = false }: { removal: Removed
           <UiIcon.Shield className="h-3.5 w-3.5" />
         </span>
         <div className="min-w-0">
-          <p className="text-[13px] font-semibold leading-5 text-[#1a201c]">@{removal.handle} was removed from this gig{date ? ` on ${date}` : ""}</p>
+          <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] font-semibold leading-5 text-[#1a201c]">
+            <span>@{removal.handle} was removed from this gig{date ? ` on ${date}` : ""}</span>
+            {removal.blockRelink ? <span className="rounded-full bg-[#fdf0ef] px-2 py-0.5 text-[11px] font-semibold text-[#b42318]">Blocked</span> : null}
+          </p>
           <p className="mt-0.5 text-[12.5px] leading-5 text-[#5f4407]">{removalHeadline(removal.reason, removal.handle, gigTitle)} Your wallet, payouts and approval for this gig are unchanged.</p>
         </div>
       </div>
@@ -480,6 +485,8 @@ export default function AccountSetupPanel({
   // The team removed the gig's account: an approved application sets up a fresh one, exactly like a new creator.
   const relink = needsRelink(application);
   const removal = relink ? latestPrimaryRemoval(application.proposal?.removedAccounts) : null;
+  // Blocked across every removal of that handle (the server keeps this in line with unblocks).
+  const removedBlocked = !!removal && handleBlocked(readRemovedAccounts(application.proposal?.removedAccounts), removal.handle);
   const verified = setup?.status === "Verified" || (application.status === "Accepted" && !relink);
   const changesRequested = setup?.status === "ChangesRequested";
   const owned = ownershipProven(setup);
@@ -693,7 +700,7 @@ export default function AccountSetupPanel({
           </div>
         ) : null}
 
-        {removal ? <RelinkNotice removal={removal} gigTitle={gig.title} compact /> : null}
+        {removal ? <RelinkNotice removal={{ ...removal, blockRelink: removedBlocked }} gigTitle={gig.title} compact /> : null}
 
         {/* Header: account, status and a small edit link */}
         <div className="flex items-start gap-3 p-4 @md:p-5">
@@ -1058,7 +1065,7 @@ export default function AccountSetupPanel({
         </span>
         <div className="min-w-0 flex-1">
           <h3 id={`${uid}-title`} className="text-[15.5px] font-semibold tracking-[-0.01em] text-[#1a201c]">
-            {changesRequested ? `Update your ${platform.label} account` : relink ? `Link a new ${platform.label} account` : `Set up your ${platform.label} account`}
+            {changesRequested ? `Update your ${platform.label} account` : relink ? `Link a ${removedBlocked ? "fresh" : "new"} ${platform.label} account` : `Set up your ${platform.label} account`}
           </h3>
           <p className="mt-0.5 text-[12.5px] leading-5 text-[#616a64]">
             {relink ? (
@@ -1081,7 +1088,7 @@ export default function AccountSetupPanel({
         <div className="h-full bg-[#2e7d4f] transition-[width] duration-500 ease-out" style={{ width: `${(steps.filter((step) => step.done).length / steps.length) * 100}%` }} />
       </div>
 
-      {removal && !changesRequested ? <RelinkNotice removal={removal} gigTitle={gig.title} /> : null}
+      {removal && !changesRequested ? <RelinkNotice removal={{ ...removal, blockRelink: removedBlocked }} gigTitle={gig.title} /> : null}
 
       {changesRequested && setup?.reviewNote ? (
         <div role="alert" className="mx-4 mt-4 rounded-lg border border-[#f3cdc8] bg-[#fdf2f1] px-3.5 py-3 @md:mx-5">

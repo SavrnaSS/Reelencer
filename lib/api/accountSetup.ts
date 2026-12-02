@@ -8,6 +8,7 @@ import {
   needsRelink,
   planRemovalRecords,
   readRemovedAccounts,
+  syncRemovalBlocks,
   removedHandleMessage,
   accountPlatformFor,
   canReadBio,
@@ -546,19 +547,25 @@ export async function reconcileRemovedAccounts(actorId: string, scope?: { aliase
     .in("worker_code", [...new Set(rows.map((r) => r.worker_code))]).in("gig_id", [...new Set(rows.map((r) => String(r.gig_id)))]);
   if (appsError || !apps?.length) return 0;
 
+  // Live blocks for every removed handle involved, from any removal on Reelencer (an unblock lifts one).
+  const { data: blocks } = await sb.from("removed_social_accounts").select("platform_key,handle_key").eq("block_relink", true)
+    .in("handle_key", [...new Set(rows.map((r) => handleKey(r.handle)))]);
+  const blocked = new Set(((blocks ?? []) as DbRecord[]).map((b) => `${String(b.platform_key)}|${String(b.handle_key)}`));
+
   let repaired = 0;
   for (const app of apps as DbRecord[]) {
     const pending = rows.filter((r) => r.worker_code === String(app.worker_code) && String(r.gig_id) === String(app.gig_id));
     if (!pending.length) continue;
     const proposal = decodeWorkerName(app.worker_name).proposal ?? {};
     const plan = planRemovalRecords({ accountSetup: readStoredAccountSetup(proposal.accountSetup), removedAccounts: proposal.removedAccounts }, pending);
-    if (!plan) continue;
-    const { added } = plan;
-    const next: ProposalPayload = { ...proposal, removedAccounts: [...readRemovedAccounts(proposal.removedAccounts), ...added].slice(-REMOVED_ACCOUNTS_KEPT) };
-    if (plan.clearSetup) delete next.accountSetup;
+    const added = plan?.added ?? [];
+    const synced = syncRemovalBlocks([...readRemovedAccounts(proposal.removedAccounts), ...added].slice(-REMOVED_ACCOUNTS_KEPT), blocked);
+    if (!added.length && !synced.changed) continue;
+    const next: ProposalPayload = { ...proposal, removedAccounts: synced.records };
+    if (plan?.clearSetup) delete next.accountSetup;
     try {
       await writeProposal(sb, actorId, app, next);
-      repaired += added.length;
+      repaired += added.length + (synced.changed ? 1 : 0);
     } catch (cause) {
       // A concurrent change wins; the next load tries again.
       console.error(JSON.stringify({ event: "removal_reconcile_failed", applicationId: String(app.id), message: cause instanceof Error ? cause.message : "unknown" }));

@@ -446,8 +446,6 @@ export function blockedRemovedHandle(raw: unknown, handle: string, platformLabel
     && (!removed.platform || !platformLabel || removed.platform.toLowerCase() === platformLabel.toLowerCase())) ?? null;
 }
 
-export const removedHandleMessage = (handle: string) =>
-  `@${handle.replace(/^@+/, "")} was permanently removed and can't be linked again. Use a different account, dedicated to this gig.`;
 
 export type RemovalHistoryRow = { id: string; handle: string; platform: string; reason: string; block_relink: boolean; removed_at: string };
 
@@ -476,3 +474,31 @@ export function planRemovalRecords(
   });
   return { added, clearSetup };
 }
+
+/** Same comparable form as the database's social_platform_key. */
+export const removalPlatformKey = (platform: string) => platform.trim().replace(/\s+/g, "").toLowerCase();
+export const removalBlockKey = (platform: string, handle: string) => `${removalPlatformKey(platform)}|${handleKey(handle)}`;
+
+/**
+ * Brings each record's "can't be linked again" in line with the live blocks (any removal of that handle on that
+ * platform still blocked, anywhere on Reelencer). An unblock lifts it; a block from another removal adds it.
+ */
+export function syncRemovalBlocks(records: RemovedAccountRecord[], blocked: Set<string>) {
+  let changed = false;
+  const next = records.map((record) => {
+    const blockRelink = blocked.has(removalBlockKey(record.platform, record.handle));
+    if (blockRelink === record.blockRelink) return record;
+    changed = true;
+    return { ...record, blockRelink };
+  });
+  return { records: next, changed };
+}
+
+/** Whether a removed handle is blocked, across every removal of it the creator has. */
+export function handleBlocked(records: Array<Pick<RemovedAccountRecord, "handle" | "blockRelink">>, handle: string) {
+  const target = handleKey(handle);
+  return records.some((record) => record.blockRelink && handleKey(record.handle) === target);
+}
+
+export const removedHandleMessage = (handle: string) =>
+  `@${handle.replace(/^@+/, "")} has been blocked by the Reelencer team and can't be linked again. Link a fresh account, dedicated only to this gig's content.`;

@@ -69,3 +69,14 @@ test("repairing two removals of the same gig account marks both as the gig's acc
   assert.deepEqual(plan?.added.map((r) => [r.removalId, r.primary]), [["a", true], ["b", true]]);
   assert.equal(plan?.clearSetup, true);
 });
+
+test("blocks follow the live state: an unblock lifts one, a block on any removal of the handle applies", async () => {
+  const { handleBlocked, removalBlockKey, syncRemovalBlocks } = await import("@/lib/accountSetup");
+  const records = readRemovedAccounts([removal({ removalId: "a", blockRelink: false }), removal({ removalId: "b", blockRelink: true, removedAt: "2026-12-03T10:00:00Z" })]);
+  assert.equal(handleBlocked(records, "@AstuuAnimates"), true, "blocked on any removal of the handle");
+  const blocked = syncRemovalBlocks(records, new Set([removalBlockKey("Instagram", "astuuanimates")]));
+  assert.deepEqual([blocked.changed, blocked.records.every((r) => r.blockRelink)], [true, true]);
+  const unblocked = syncRemovalBlocks(blocked.records, new Set());
+  assert.deepEqual([unblocked.changed, unblocked.records.some((r) => r.blockRelink)], [true, false]);
+  assert.equal(syncRemovalBlocks(unblocked.records, new Set()).changed, false);
+});
