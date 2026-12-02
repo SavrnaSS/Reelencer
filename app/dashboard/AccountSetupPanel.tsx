@@ -15,6 +15,9 @@ import {
   needsRelink,
   readRemovedAccounts,
   removedHandleMessage,
+  readRejectedAccounts,
+  rejectedHandle,
+  rejectedHandleMessage,
   instructionLines,
   isPlatformProfileUrl,
   normalizeHandle,
@@ -37,7 +40,7 @@ import PlatformGlyph from "./PlatformGlyph";
 // automatically (and re-read in the background until the code shows up); other platforms are checked by the team.
 
 type Gig = { id: string; title: string; company: string; platform: string; payout?: string; payoutType?: string; requirements: string[] };
-export type AccountSetupApplication = { id: string; status: string; proposal?: { accountSetup?: AccountSetupView; removedAccounts?: RemovedAccountRecord[] } };
+export type AccountSetupApplication = { id: string; status: string; proposal?: { accountSetup?: AccountSetupView; removedAccounts?: RemovedAccountRecord[]; rejectedAccounts?: unknown } };
 
 const ENDPOINT = "/api/gig-applications/account-setup";
 /** Instagram's edit-profile page: opens the app on phones, so the creator lands straight on the bio. */
@@ -580,7 +583,9 @@ export default function AccountSetupPanel({
   const removedBlocked = !!removal && handleBlocked(readRemovedAccounts(application.proposal?.removedAccounts), removal.handle);
   // How often that same handle was removed from this gig: twice or more, and the creator is asked for a fresh account.
   const removalCount = removal ? readRemovedAccounts(application.proposal?.removedAccounts).filter((r) => r.handle.toLowerCase() === removal.handle.toLowerCase()).length : 0;
-  const freshAccount = removedBlocked || removalCount > 1;
+  // The last replacement the team turned down (after the latest removal): shown until the next one is sent.
+  const lastRejection = relink && !setup ? readRejectedAccounts(application.proposal?.rejectedAccounts).filter((r) => !removal || Date.parse(r.rejectedAt) >= Date.parse(removal.removedAt)).at(-1) ?? null : null;
+  const freshAccount = removedBlocked || removalCount > 1 || !!lastRejection;
   const verified = setup?.status === "Verified" || (application.status === "Accepted" && !relink);
   const changesRequested = setup?.status === "ChangesRequested";
   const owned = ownershipProven(setup);
@@ -620,7 +625,8 @@ export default function AccountSetupPanel({
   // A removed, blocked handle is refused straight away, before any lookup or automatic send.
   const reused = values.handle ? blockedRemovedHandle(application.proposal?.removedAccounts, normalizeHandle(values.handle, platform), platform.label) : null;
   const baseErrors = validateAccountOwnership(values, platform);
-  const errors = reused ? { ...baseErrors, handle: removedHandleMessage(reused.handle) } : baseErrors;
+  const turnedDown = !reused && values.handle ? rejectedHandle(application.proposal?.rejectedAccounts, normalizeHandle(values.handle, platform), platform.label) : null;
+  const errors = reused ? { ...baseErrors, handle: removedHandleMessage(reused.handle) } : turnedDown ? { ...baseErrors, handle: rejectedHandleMessage(turnedDown.handle) } : baseErrors;
   const visibleError = (key: keyof AccountOwnershipInput) => (touched[key] || (key === "handle" && reused) ? errors[key] : undefined);
   // Entering the username is the confirmation (the consent line says so), so a valid one with a code is ready to send.
   const ready = Object.keys(errors).length === 0 && !!code;
@@ -1183,6 +1189,17 @@ export default function AccountSetupPanel({
       <div className="h-1 bg-[#eef1ed]" role="progressbar" aria-label="Setup progress" aria-valuemin={0} aria-valuemax={steps.length} aria-valuenow={steps.filter((step) => step.done).length}>
         <div className="h-full bg-[#2e7d4f] transition-[width] duration-500 ease-out" style={{ width: `${(steps.filter((step) => step.done).length / steps.length) * 100}%` }} />
       </div>
+
+      {lastRejection ? (
+        <div role="alert" className="mx-4 mt-4 rounded-xl border border-[#f3cdc8] bg-[#fdf2f1] px-3.5 py-3 @md:mx-5">
+          <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] font-semibold text-[#8e1f1a]">
+            <span className="[overflow-wrap:anywhere]">@{lastRejection.handle} wasn&apos;t accepted</span>
+            <span className="text-[11.5px] font-normal text-[#a3524b]">{relative(lastRejection.rejectedAt)}</span>
+          </p>
+          {lastRejection.message ? <p className="mt-0.5 text-[12.5px] leading-5 text-[#5c1a16] [overflow-wrap:anywhere]">{lastRejection.message}</p> : null}
+          <p className="mt-1 text-[12px] leading-5 text-[#7a3a34]">You&apos;re still approved for this gig. Link a different account below; @{lastRejection.handle} can&apos;t be sent again.</p>
+        </div>
+      ) : null}
 
       {removal && !changesRequested ? <RelinkNotice removal={{ ...removal, blockRelink: removedBlocked }} removals={removalCount} gigTitle={gig.title} /> : null}
 

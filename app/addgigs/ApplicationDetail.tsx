@@ -17,6 +17,8 @@ import {
   formatRelative,
 } from "./adminUi";
 import AccountReview from "./AccountReview";
+import RelinkRejectDialog from "./RelinkRejectDialog";
+import type { RelinkRejectMode } from "@/lib/relinkRejection";
 import { latestPrimaryRemoval, needsRelink, type AccountSetupView, type RemovedAccountRecord } from "@/lib/accountSetup";
 
 export type ReviewDraft = {
@@ -50,6 +52,7 @@ export type ApplicationDetailApp = {
     reviewedAt?: string;
     accountSetup?: AccountSetupView;
     removedAccounts?: RemovedAccountRecord[];
+    rejectedAccounts?: Array<{ handle: string }>;
   };
 };
 
@@ -76,6 +79,8 @@ type Props = {
     onRequestChanges: (note: string) => Promise<void>;
     /** Approves the fresh account linked after the gig's previous account was removed. */
     onApproveRelink?: () => Promise<void>;
+    /** Rejects a replacement: turn the account down (creator links another) or end their approval for the gig. */
+    onRejectRelink?: (mode: RelinkRejectMode, reason: string, note: string) => Promise<void>;
   };
 };
 
@@ -103,7 +108,8 @@ export default function ApplicationDetail({
   stickyDecisions = false,
   account,
 }: Props) {
-  const [busy, setBusy] = useState<Decision | "save" | null>(null);
+  const [busy, setBusy] = useState<Decision | "save" | "relink" | null>(null);
+  const [rejecting, setRejecting] = useState<RelinkRejectMode | null>(null);
   const p = app.proposal ?? {};
   const name = app.workerName ?? app.workerId;
   const saved: ReviewDraft = {
@@ -128,9 +134,30 @@ export default function ApplicationDetail({
   const setup = p.accountSetup;
   const removedPrimary = account && needsRelink(app) ? latestPrimaryRemoval(p.removedAccounts) : null;
   // Content Posting: nothing to approve until the creator has sent the account they'll post from.
-  const approveLocked = !!account && !setup && app.status !== "Accepted";
-  const approveLabel = app.status === "Accepted" ? "Approved" : account && setup && setup.status !== "Verified" ? "Verify & approve" : "Approve";
-  const checklist = [
+  // A replacement after a removal is reviewed like a fresh application: Pending until the new account is decided.
+  const replacement = !!removedPrimary;
+  const shownStatus = replacement ? "Pending" : app.status;
+  const replacementReady = replacement && setup?.status === "Submitted" && !!account?.onApproveRelink;
+  const approveLocked = replacement ? !replacementReady : !!account && !setup && app.status !== "Accepted";
+  const approveLabel = replacement ? "Approve new account" : app.status === "Accepted" ? "Approved" : account && setup && setup.status !== "Verified" ? "Verify & approve" : "Approve";
+  const approveDisabled = !!busy || approveLocked || (!replacement && app.status === "Accepted");
+  const rejectDisabled = !!busy || (!replacement && app.status === "Rejected") || (replacement && !account?.onRejectRelink);
+  const pendingDisabled = !!busy || replacement || app.status === "Pending";
+  const approve = () => {
+    if (!replacement) return void run("Accepted");
+    setBusy("relink");
+    void account!.onApproveRelink!().catch(() => undefined).finally(() => setBusy(null));
+  };
+  const reject = () => (replacement ? setRejecting(setup ? "account" : "gig") : void run("Rejected"));
+  const lockedHint = replacement
+    ? setup?.status === "ChangesRequested" ? "Waiting for the creator to make the change you asked for." : `Approval unlocks once the creator sends a new ${account?.platformLabel} account.`
+    : `Approval unlocks once the creator sends their ${account?.platformLabel} account.`;
+  const checklist = replacement ? [
+    { label: `@${removedPrimary!.handle} removed`, done: true },
+    { label: `New ${account!.platformLabel} account sent`, done: !!setup && setup.status !== "ChangesRequested" },
+    { label: "Code found in the bio", done: setup?.ownership === "found" },
+    { label: "Team approval", done: false },
+  ] : [
     { label: hasProposal ? "Proposal received" : "Application received", done: true },
     ...(account ? [{ label: `${account.platformLabel} account submitted`, done: !!setup && setup.status !== "ChangesRequested" }] : []),
     { label: "Recruiter note written", done: !!draft.adminNote.trim() },
@@ -155,7 +182,12 @@ export default function ApplicationDetail({
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
             <h2 className="break-words text-[17px] font-semibold text-[#1a201c] sm:text-[18px]">{name}</h2>
-            <StatusChip status={app.status} size="md" />
+            <StatusChip status={shownStatus} size="md" />
+            {replacement ? (
+              <span className="inline-flex items-center gap-1 rounded-[999px] bg-[#f6f2e8] px-2.5 py-1 text-[12px] font-semibold text-[#8a5a12]">
+                <Icon d={ICONS.refresh} className="h-3.5 w-3.5" />Replacement account
+              </span>
+            ) : null}
           </div>
           <div className="mt-0.5 truncate text-[13px] text-[#616a64]">
             {gigTitle} · {company}
@@ -315,30 +347,34 @@ export default function ApplicationDetail({
         <aside className="space-y-4 border-t border-[#eef0ec] bg-[#fafbf9] p-4 sm:p-5 xl:border-l xl:border-t-0">
           <div>
             <SectionLabel>Decision</SectionLabel>
-            <p className="mt-1.5 text-[13px] text-[#4b544e]">{STATE_COPY[app.status] ?? "Review is in progress."}</p>
+            <p className="mt-1.5 text-[13px] text-[#4b544e]">
+              {replacement
+                ? `Reviewed like a new application: @${removedPrimary!.handle} was removed. Approve to link the new account and resume tracking, or reject it.`
+                : STATE_COPY[app.status] ?? "Review is in progress."}
+            </p>
             {/* In the sheet the pinned bar below carries these actions, so don't repeat them here. */}
             <div className={`mt-3 grid gap-2 ${stickyDecisions ? "hidden" : ""}`}>
-              <button type="button" className={`${btnPrimary} h-10`} disabled={!!busy || app.status === "Accepted" || approveLocked} onClick={() => void run("Accepted")}>
-                {busy === "Accepted" ? <Spinner /> : <Icon d={ICONS.check} />}
+              <button type="button" className={`${btnPrimary} h-10`} disabled={approveDisabled} onClick={approve}>
+                {busy === "Accepted" || busy === "relink" ? <Spinner /> : <Icon d={ICONS.check} />}
                 {approveLabel}
               </button>
               <div className="grid grid-cols-2 gap-2">
-                <button type="button" className={`${btnDanger} h-10 px-2`} disabled={!!busy || app.status === "Rejected"} onClick={() => void run("Rejected")}>
+                <button type="button" className={`${btnDanger} h-10 px-2`} disabled={rejectDisabled} onClick={reject}>
                   {busy === "Rejected" ? <Spinner className="border-[#b42318]/30 border-t-[#b42318]" /> : <Icon d={ICONS.x} />}
                   Reject
                 </button>
-                <button type="button" className={`${btnGhost} h-10 px-2`} disabled={!!busy || app.status === "Pending"} onClick={() => void run("Pending")}>
+                <button type="button" className={`${btnGhost} h-10 px-2`} disabled={pendingDisabled} onClick={() => void run("Pending")}>
                   {busy === "Pending" ? <Spinner className="border-[#1a201c]/20 border-t-[#1a201c]" /> : <Icon d={ICONS.pause} />}
                   Pending
                 </button>
               </div>
             </div>
-            {approveLocked && !stickyDecisions ? <p className="mt-2 text-[11.5px] text-[#9a5b00]">Approval unlocks once the creator sends their {account?.platformLabel} account.</p> : null}
+            {approveLocked && !stickyDecisions ? <p className="mt-2 text-[11.5px] text-[#9a5b00]">{lockedHint}</p> : null}
             {dirty && !stickyDecisions && <p className="mt-2 text-[11.5px] text-[#9a5b00]">Your unsaved message edits will be sent with the decision.</p>}
           </div>
 
           <div>
-            <SectionLabel>Onboarding readiness</SectionLabel>
+            <SectionLabel>{replacement ? "Replacement progress" : "Onboarding readiness"}</SectionLabel>
             <ul className="mt-2 space-y-1.5">
               {checklist.map((item) => (
                 <li key={item.label} className="flex items-center gap-2 text-[12.5px]">
@@ -366,23 +402,43 @@ export default function ApplicationDetail({
     {stickyDecisions ? (
       // Outside the card: its overflow-hidden would stop sticky from working.
       <div className="sticky bottom-0 z-10 -mx-3 mt-3 border-t border-[#e3e5e1] bg-[#fff]/95 px-3 pb-[max(0.625rem,env(safe-area-inset-bottom))] pt-2.5 backdrop-blur sm:-mx-5 sm:px-5">
-        {approveLocked ? <p className="mb-1.5 text-[11.5px] text-[#9a5b00]">Approval unlocks once the creator sends their {account?.platformLabel} account.</p> : null}
+        {approveLocked ? <p className="mb-1.5 text-[11.5px] text-[#9a5b00]">{lockedHint}</p> : null}
         {dirty ? <p className="mb-1.5 text-[11.5px] text-[#9a5b00]">Unsaved message edits will be sent with the decision.</p> : null}
         <div className="grid grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_minmax(0,1fr)] gap-2">
-          <button type="button" className={`${btnPrimary} h-11 px-2`} disabled={!!busy || app.status === "Accepted" || approveLocked} onClick={() => void run("Accepted")}>
-            {busy === "Accepted" ? <Spinner /> : <Icon d={ICONS.check} />}
+          <button type="button" className={`${btnPrimary} h-11 px-2`} disabled={approveDisabled} onClick={approve}>
+            {busy === "Accepted" || busy === "relink" ? <Spinner /> : <Icon d={ICONS.check} />}
             <span className="truncate">{approveLabel}</span>
           </button>
-          <button type="button" className={`${btnDanger} h-11 px-2`} disabled={!!busy || app.status === "Rejected"} onClick={() => void run("Rejected")}>
+          <button type="button" className={`${btnDanger} h-11 px-2`} disabled={rejectDisabled} onClick={reject}>
             {busy === "Rejected" ? <Spinner className="border-[#b42318]/30 border-t-[#b42318]" /> : <Icon d={ICONS.x} />}
             Reject
           </button>
-          <button type="button" className={`${btnGhost} h-11 px-2`} disabled={!!busy || app.status === "Pending"} onClick={() => void run("Pending")}>
+          <button type="button" className={`${btnGhost} h-11 px-2`} disabled={pendingDisabled} onClick={() => void run("Pending")}>
             {busy === "Pending" ? <Spinner className="border-[#1a201c]/20 border-t-[#1a201c]" /> : <Icon d={ICONS.pause} />}
             Pending
           </button>
         </div>
       </div>
+    ) : null}
+    {rejecting && replacement && account?.onRejectRelink ? (
+      <RelinkRejectDialog
+        who={name ?? "The creator"}
+        gigTitle={gigTitle}
+        removedHandle={removedPrimary!.handle}
+        newHandle={setup?.handle ?? null}
+        removals={(p.removedAccounts ?? []).filter((r) => r.primary).length}
+        rejectedBefore={p.rejectedAccounts?.length ?? 0}
+        initialMode={rejecting}
+        canRejectAccount={!!setup}
+        busy={busy === "relink"}
+        onCancel={() => setRejecting(null)}
+        onConfirm={(mode, reason, note) => {
+          setBusy("relink");
+          void account.onRejectRelink!(mode, reason, note)
+            .then(() => setRejecting(null), () => undefined)
+            .finally(() => setBusy(null));
+        }}
+      />
     ) : null}
     </>
   );

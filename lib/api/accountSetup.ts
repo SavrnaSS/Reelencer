@@ -10,6 +10,8 @@ import {
   readRemovedAccounts,
   syncRemovalBlocks,
   removedHandleMessage,
+  rejectedHandle,
+  rejectedHandleMessage,
   accountPlatformFor,
   canReadBio,
   isContentPostingType,
@@ -173,6 +175,8 @@ export async function previewAccountOwnership(actor: { userId: string; aliases: 
   if (!canReadBio(platform)) return { state: "manual" };
   const handle = normalizeHandle(rawHandle, platform);
   if (!handle || !platform.handleRule.test(handle)) throw new ApiError(400, "Enter a valid username.", "invalid_input");
+  // Say so while they type, not only when they send it.
+  if (rejectedHandle(decodeWorkerName(row.worker_name).proposal?.rejectedAccounts, handle, platform.label)) throw new ApiError(409, rejectedHandleMessage(handle), "account_rejected");
   const code = accountVerifyCode(String(row.id));
   const key = `${row.id}:${handle.toLowerCase()}:${code}`;
   const cached = previewCache.get(key);
@@ -317,6 +321,7 @@ export async function submitAccountSetup(actor: { userId: string; aliases: strin
   const handle = normalizeHandle(input.handle, platform);
   if (blockedRemovedHandle(decoded.proposal?.removedAccounts, handle, platform.label) || (await isRemovedAndBlocked(sb, platform.label, handle)))
     throw new ApiError(409, removedHandleMessage(handle), "account_removed");
+  if (rejectedHandle(decoded.proposal?.rejectedAccounts, handle, platform.label)) throw new ApiError(409, rejectedHandleMessage(handle), "account_rejected");
   const verifyCode = accountVerifyCode(String(row.id));
   const now = new Date().toISOString();
   // Login details from an older password-based submission only stay with the same account.

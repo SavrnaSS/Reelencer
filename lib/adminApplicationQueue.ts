@@ -1,3 +1,5 @@
+import { needsRelink } from "./accountSetup";
+
 export type ApplicationQueueSort = "latest" | "oldest" | "worker_asc" | "gig_asc";
 
 export const APPLICATION_QUEUE_FILTERS = ["All", "Account sent", "Without account", "Pending", "Accepted", "Rejected", "Withdrawn"] as const;
@@ -10,8 +12,22 @@ type QueueApplication = {
   workerName?: string;
   status?: string;
   appliedAt: string;
-  proposal?: { accountSetup?: { submittedAt?: string; handle?: string } };
+  proposal?: { accountSetup?: { submittedAt?: string; handle?: string; status?: string }; removedAccounts?: unknown };
 };
+
+/**
+ * An approved application whose gig account the team removed is reviewed like a fresh one: the replacement account
+ * goes through the same review as a first submission, so the queue counts and labels it as pending.
+ */
+export function isReplacementReview(app: Pick<QueueApplication, "status" | "proposal">) {
+  return needsRelink({ status: app.status, proposal: app.proposal as Parameters<typeof needsRelink>[0]["proposal"] });
+}
+
+/** The status the review queue shows: Applied reads as Pending, and a replacement under review as Pending too. */
+export function queueStatus(app: Pick<QueueApplication, "status" | "proposal">) {
+  if (isReplacementReview(app)) return "Pending";
+  return app.status === "Applied" ? "Pending" : String(app.status ?? "");
+}
 
 /** Account presence is independent of review status or missing legacy submission dates. */
 export function hasApplicationAccount(app: Pick<QueueApplication, "proposal">) {
@@ -22,8 +38,7 @@ export function matchesApplicationQueueFilter(app: Pick<QueueApplication, "statu
   if (filter === "All") return true;
   if (filter === "Account sent") return hasApplicationAccount(app);
   if (filter === "Without account") return !hasApplicationAccount(app);
-  if (filter === "Pending") return app.status === "Pending" || app.status === "Applied";
-  return app.status === filter;
+  return queueStatus(app) === filter;
 }
 
 export function countApplicationQueueFilters(apps: readonly Pick<QueueApplication, "status" | "proposal">[]) {

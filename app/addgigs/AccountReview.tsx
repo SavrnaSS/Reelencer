@@ -97,7 +97,7 @@ export default function AccountReview({
     <p className="mt-2 flex items-start gap-2 rounded-[12px] border border-[#ecdcb4] bg-[#fff8e8] px-3.5 py-2.5 text-[12.5px] leading-5 text-[#6b4a05]">
       <Icon d={ICONS.alert} className="mt-0.5 h-4 w-4 shrink-0" />
       <span>
-        <span className="font-semibold">Replacing @{relink.previousHandle}</span>, which the team removed. The application stays approved; approve the new account here once every check passes.
+        <span className="font-semibold">Replacing @{relink.previousHandle}</span>, which the team removed. Review this account like a new application: approve it once every check passes, or reject it from the decision panel.
       </span>
     </p>
   ) : null;

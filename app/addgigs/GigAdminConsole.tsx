@@ -14,7 +14,9 @@ import {
   applicationQueueSubmission,
   countApplicationQueueFilters,
   hasApplicationAccount,
+  isReplacementReview,
   matchesApplicationQueueFilter,
+  queueStatus,
   sortApplicationQueue,
   type ApplicationQueueFilter,
   type ApplicationQueueSort,
@@ -536,7 +538,8 @@ function GigAdminConsole({
   const tabCounts = useMemo<Partial<Record<GigAdminView, number>>>(() => ({
     ...(linkedSummary ? { "linked-accounts": linkedSummary.due + linkedSummary.reelsToReview, "account-requests": linkedSummary.accountRequests + linkedSummary.relinksToReview } : {}),
     ...(loadedResources.gigs ? { "gig-listings": gigs.length } : {}),
-    ...(loadedResources.applications ? { applications: apps.filter(app => app.status === "Applied" || app.status === "Pending").length } : {}),
+    // A replacement account waiting on the team is a review like any new submission.
+    ...(loadedResources.applications ? { applications: apps.filter(app => app.status === "Applied" || app.status === "Pending" || (isReplacementReview(app) && app.proposal?.accountSetup?.status === "Submitted")).length } : {}),
     ...(loadedResources.kyc ? { "kyc-review": kycRows.filter(row => String(row.status ?? "").toLowerCase() === "pending").length } : {}),
     ...(loadedResources.assignments ? { "credential-submissions": assignments.filter(assignment => assignment.status === "Submitted").length } : {}),
   }), [apps, assignments, gigs.length, kycRows, linkedSummary, loadedResources]);
@@ -1923,6 +1926,31 @@ function GigAdminConsole({
                         return next;
                       });
                     },
+                    onRejectRelink: async (mode, reason, note) => {
+                      const res = await fetch("/api/admin/social-accounts/relinks", {
+                        method: "POST",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ action: "reject", applicationId: app.id, mode, reason, note: note.trim() || undefined }),
+                      });
+                      const payload = await res.json().catch(() => null);
+                      if (!res.ok) {
+                        const message = payload?.error || "Couldn't reject the account.";
+                        setApplicationNotice({ tone: "danger", text: message });
+                        throw new Error(message);
+                      }
+                      const mail = payload?.mailStatus;
+                      const mailText = mail?.sent ? ` ${mail.recipient} was emailed.` : mail?.reason ? ` The email wasn't sent: ${mail.reason}` : "";
+                      setApplicationNotice({
+                        tone: "success",
+                        text: mode === "gig"
+                          ? `Approval ended for ${app.workerName ?? app.workerId}.${mailText}`
+                          : `New account turned down. ${app.workerName ?? app.workerId} stays approved and can link a different one.${mailText}`,
+                      });
+                      // The application row changed on the server (setup cleared or status rejected): read it fresh.
+                      reads.abort("applications");
+                      void loadApps({ afterCurrent: true });
+                      window.dispatchEvent(new Event("admin-linked-accounts-refresh"));
+                    },
                     onApproveRelink: async () => {
                       const res = await fetch("/api/gig-applications/account-setup", {
                         method: "PATCH",
@@ -1930,7 +1958,10 @@ function GigAdminConsole({
                         body: JSON.stringify({ action: "approve_relink", applicationId: app.id }),
                       });
                       const payload = await res.json().catch(() => null);
-                      if (!res.ok) throw new Error(payload?.error || "Couldn't approve the account.");
+                      if (!res.ok) {
+                        setApplicationNotice({ tone: "danger", text: payload?.error || "Couldn't approve the account." });
+                        throw new Error(payload?.error || "Couldn't approve the account.");
+                      }
                       reads.abort("applications");
                       setApps((prev) => {
                         const next = prev.map((a) => (a.id === app.id ? { ...a, ...payload, status: payload.status ?? a.status } : a));
@@ -3412,10 +3443,11 @@ function GigAdminConsole({
                         const name = app.workerName ?? app.workerId;
                         const account = app.proposal?.accountSetup;
                         const accountSent = hasApplicationAccount(app);
-                        const accountLabel = !accountSent ? "Without account"
+                        const replacement = isReplacementReview(app);
+                        const accountLabel = !accountSent ? (replacement ? "New account not sent" : "Without account")
                           : account?.status === "Verified" ? "Account verified"
                           : account?.status === "ChangesRequested" ? "Awaiting fixes"
-                          : app.status === "Pending" || app.status === "Applied"
+                          : queueStatus(app) === "Pending"
                             ? account?.ownership === "found" ? "Code verified · review" : "Account to check"
                             : "Account sent";
                         const accountTone = !accountSent || account?.status === "ChangesRequested" ? "warning"
@@ -3489,7 +3521,13 @@ function GigAdminConsole({
                                 <div className="mt-1.5 line-clamp-2 text-[12px] leading-5 text-[#7a827c]">{proposalText}</div>
                               ) : null}
                               <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                                <StatusChip status={app.status === "Applied" ? "Pending" : app.status} />
+                                <StatusChip status={queueStatus(app)} />
+                                {replacement ? (
+                                  <span className="inline-flex items-center gap-1 rounded-[999px] bg-[#f6f2e8] px-2 py-0.5 text-[11px] font-semibold text-[#8a5a12]" title="The team removed this creator's account; the new one is reviewed like a fresh application.">
+                                    <Icon d={ICONS.refresh} className="h-3 w-3" />
+                                    Replacement
+                                  </span>
+                                ) : null}
                                 {accountSent || isContentPostingGig(relatedGig?.gigType) ? (
                                   <StatusChip label={accountLabel} tone={accountTone} />
                                 ) : null}

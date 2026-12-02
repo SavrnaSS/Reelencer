@@ -1,12 +1,13 @@
 import "server-only";
-import { ACCOUNT_SETUP_ANCHOR, accountPlatformFor, canReadBio, needsRelink, readRemovedAccounts, readStoredAccountSetup, type AccountOwnership } from "@/lib/accountSetup";
+import { ACCOUNT_SETUP_ANCHOR, REJECTED_ACCOUNTS_KEPT, accountPlatformFor, canReadBio, needsRelink, readRejectedAccounts, readRemovedAccounts, readStoredAccountSetup, type AccountOwnership, type RejectedAccountRecord } from "@/lib/accountSetup";
+import { rejectReason, rejectionMessage } from "@/lib/relinkRejection";
 import { relinkChecks, relinkRisk, type RelinkCheck, type RelinkRisk } from "@/lib/accountRelinkChecks";
 import { removalHeadline } from "@/lib/linkedAccountRemovalCopy";
 import { findGigHref } from "@/lib/routes";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { ApiError, databaseError } from "./errors";
 import { accountVerifyCode, loadApplication, notify, writeProposal } from "./accountSetup";
-import { decodeWorkerName, type DbRecord, type MailStatus } from "./gigApplications";
+import { decodeWorkerName, encodeWorkerName, type DbRecord, type MailStatus } from "./gigApplications";
 import { emailBaseUrl } from "@/lib/email/send";
 
 // The team's queue of replacement accounts: approved Content Posting applications whose gig account was permanently
@@ -27,6 +28,8 @@ export type AdminRelinkItem = {
   removed: { removalId: string; handle: string; reason: string; headline: string; removedAt: string; blockRelink: boolean };
   /** Every handle removed from this gig, oldest first. */
   removedHandles: string[];
+  /** Replacement accounts the team already turned down for this gig, oldest first. */
+  rejected: Array<{ handle: string; reason: string; message: string; rejectedAt: string }>;
   account: null | {
     handle: string; profileUrl: string; verifyCode: string; ownership?: AccountOwnership; ownershipDetail?: string;
     followers?: number; posts?: number; isPrivate?: boolean; notes?: string; revision: number; submittedAt: string;
@@ -111,6 +114,7 @@ export async function listRelinkQueue(): Promise<{ items: AdminRelinkItem[] }> {
       state,
       removed: { removalId: latest.removalId, handle: latest.handle, reason: latest.reason, headline: removalHeadline(latest.reason, latest.handle, gigTitle), removedAt: latest.removedAt, blockRelink: latest.blockRelink },
       removedHandles: primaries.map((r) => r.handle),
+      rejected: readRejectedAccounts(proposal.rejectedAccounts).map(({ handle, reason, message, rejectedAt }) => ({ handle, reason, message, rejectedAt })),
       account: setup
         ? {
             handle: setup.handle, profileUrl: setup.profileUrl, verifyCode: setup.verifyCode ?? accountVerifyCode(applicationId), ownership: setup.ownership,
@@ -190,4 +194,91 @@ export async function relinkReviewCount(): Promise<number> {
     const setup = readStoredAccountSetup(proposal.accountSetup);
     return !!setup && setup.status !== "ChangesRequested";
   }).length;
+}
+
+/**
+ * Admin turns down the replacement account a creator linked. They stay approved: the setup clears so the gig page asks
+ * for a different account, and the rejected handle is refused for this gig from then on.
+ */
+export async function rejectRelinkedAccount(actor: { userId: string }, applicationId: string, input: { reason: string; note?: string }) {
+  const { sb, row, gig } = await loadApplication(applicationId);
+  const decoded = decodeWorkerName(row.worker_name);
+  const proposal = decoded.proposal ?? {};
+  if (!needsRelink({ status: row.status, proposal })) throw new ApiError(409, "This application isn't waiting for a new account.");
+  const setup = readStoredAccountSetup(proposal.accountSetup);
+  if (!setup) throw new ApiError(409, "The creator hasn't linked a new account yet.");
+  const message = rejectionMessage(input.reason, input.note);
+  if (!message) throw new ApiError(400, "Tell the creator why the account wasn't accepted.", "invalid_input");
+  const now = new Date().toISOString();
+  const record: RejectedAccountRecord = { handle: setup.handle, platform: setup.platform, reason: rejectReason(input.reason).id, message, rejectedAt: now };
+  const next = { ...proposal, rejectedAccounts: [...readRejectedAccounts(proposal.rejectedAccounts), record].slice(-REJECTED_ACCOUNTS_KEPT) };
+  delete next.accountSetup;
+  const data = await writeProposal(sb, actor.userId, row, next);
+  const title = String(gig.title ?? "").trim() || "your gig";
+  const platform = accountPlatformFor(String(gig.platform ?? setup.platform));
+  const code = accountVerifyCode(String(row.id));
+  const removed = readRemovedAccounts(proposal.removedAccounts).filter((r) => r.primary).at(-1);
+  const mailStatus = await notify(sb, data, {
+    eyebrow: "New Account Not Accepted",
+    tone: "warning",
+    title: `@${setup.handle} wasn't accepted`,
+    preheader: `You're still approved for ${title}. Link a different ${platform.label} account to keep earning.`,
+    intro: `The team reviewed @${setup.handle}, the account you linked to replace ${removed ? `@${removed.handle}` : "your previous account"} on ${title}, and couldn't accept it. Your approval for the gig stays in place.`,
+    highlights: [
+      { label: "Account", value: `@${setup.handle}` },
+      { label: "Status", value: "Not accepted" },
+      { label: "Your approval", value: "Still active" },
+    ],
+    sections: [{ label: "Why", value: message }],
+    code: { label: "Your profile code", value: code, hint: "Add it anywhere in the new account's bio." },
+    stepsTitle: "Link a different account",
+    stepsBeforeCta: true,
+    steps: [
+      { title: "Use a different, dedicated account", body: `Only gig content on it. @${setup.handle} can't be sent again for this gig.` },
+      { title: "Add the code to the bio", body: `Paste ${code} anywhere in the ${platform.label} bio and save.` },
+      { title: "Enter the username", body: `Open ${title} on your dashboard and enter it under Account setup.` },
+    ],
+    ctaLabel: "Link a different account",
+    ctaHref: `${emailBaseUrl()}${findGigHref(String(row.gig_id))}#${ACCOUNT_SETUP_ANCHOR}`,
+  });
+  return { rejected: setup.handle, mailStatus };
+}
+
+/**
+ * Admin ends a creator's approval for the gig: the application is rejected, the same decision as rejecting it from
+ * Applications, with an email that says why. Used when replacements keep failing or none is linked.
+ */
+export async function endRelinkApproval(actor: { userId: string }, applicationId: string, input: { reason: string; note?: string }) {
+  const { sb, row, gig } = await loadApplication(applicationId);
+  const decoded = decodeWorkerName(row.worker_name);
+  const proposal = decoded.proposal ?? {};
+  if (String(row.status) !== "Accepted" || !needsRelink({ status: row.status, proposal })) throw new ApiError(409, "This creator isn't waiting on a replacement account.");
+  const message = rejectionMessage(input.reason, input.note);
+  if (!message) throw new ApiError(400, "Tell the creator why their approval ended.", "invalid_input");
+  const now = new Date().toISOString();
+  const next = { ...proposal, adminNote: message, reviewStatus: "Rejected" as const, reviewedAt: now };
+  const encoded = encodeWorkerName(decoded.workerName, next, { workerEmail: decoded.workerEmail, workerUserId: decoded.workerUserId });
+  // The same transactional function the Applications decision uses: compare-and-set, status and proposal together.
+  const { data, error } = await sb.rpc("update_gig_application", { p_actor: actor.userId, p_id: String(row.id), p_expected: row, p_name: encoded, p_status: "Rejected" });
+  databaseError(error);
+  const title = String(gig.title ?? "").trim() || "this gig";
+  const mailStatus = await notify(sb, data as DbRecord, {
+    eyebrow: "Gig Approval Ended",
+    tone: "closed",
+    title: `Your approval for ${title} has ended`,
+    preheader: "The team closed your place on this gig. Your wallet and past payouts aren't affected.",
+    intro: `After your linked account was removed, the team reviewed your place on ${title} and has closed it.`,
+    highlights: [
+      { label: "Gig", value: title },
+      { label: "Status", value: "Approval ended" },
+    ],
+    sections: [
+      { label: "Why", value: message },
+      { label: "Your earnings", value: "Your wallet, past payouts and earnings claims aren't affected." },
+      { label: "Next time", value: "Use an account dedicated only to gig content and follow each brief's norms for every reel." },
+    ],
+    ctaLabel: "Find new gigs",
+    ctaHref: `${emailBaseUrl()}/dashboard?section=find`,
+  });
+  return { ended: true, mailStatus };
 }

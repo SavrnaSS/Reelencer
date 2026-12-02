@@ -500,5 +500,33 @@ export function handleBlocked(records: Array<Pick<RemovedAccountRecord, "handle"
   return records.some((record) => record.blockRelink && handleKey(record.handle) === target);
 }
 
+/** A replacement account the team turned down: the creator stays approved and links a different one. */
+export type RejectedAccountRecord = { handle: string; platform: string; reason: string; message: string; rejectedAt: string };
+export const REJECTED_ACCOUNTS_KEPT = 10;
+
+export function readRejectedAccounts(raw: unknown): RejectedAccountRecord[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((item): RejectedAccountRecord[] => {
+    if (!item || typeof item !== "object") return [];
+    const v = item as Record<string, unknown>;
+    if (typeof v.handle !== "string" || !v.handle || typeof v.rejectedAt !== "string" || !Number.isFinite(Date.parse(v.rejectedAt))) return [];
+    return [{
+      handle: v.handle.replace(/^@+/, ""), platform: typeof v.platform === "string" ? v.platform : "", reason: typeof v.reason === "string" ? v.reason : "other",
+      message: typeof v.message === "string" ? v.message : "", rejectedAt: v.rejectedAt,
+    }];
+  }).sort((a, b) => Date.parse(a.rejectedAt) - Date.parse(b.rejectedAt)).slice(-REJECTED_ACCOUNTS_KEPT);
+}
+
+/** A handle the team already turned down for this gig (same platform): it can't be sent again. */
+export function rejectedHandle(raw: unknown, handle: string, platformLabel: string) {
+  const key = handleKey(handle);
+  if (!key) return null;
+  return readRejectedAccounts(raw).find((r) => handleKey(r.handle) === key
+    && (!r.platform || !platformLabel || r.platform.toLowerCase() === platformLabel.toLowerCase())) ?? null;
+}
+
+export const rejectedHandleMessage = (handle: string) =>
+  `@${handle.replace(/^@+/, "")} was turned down for this gig and can't be sent again. Link a different account, dedicated only to this gig's content.`;
+
 export const removedHandleMessage = (handle: string) =>
   `@${handle.replace(/^@+/, "")} has been blocked by the Reelencer team and can't be linked again. Link a fresh account, dedicated only to this gig's content.`;

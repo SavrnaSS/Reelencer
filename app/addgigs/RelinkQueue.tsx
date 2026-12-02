@@ -4,6 +4,8 @@ import { apiFetch as fetch } from "@/lib/api/client";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { accountPlatformFor } from "@/lib/accountSetup";
 import { RELINK_RISK_LABEL, type RelinkCheck, type RelinkRisk } from "@/lib/accountRelinkChecks";
+import { rejectReason, type RelinkRejectMode } from "@/lib/relinkRejection";
+import RelinkRejectDialog from "./RelinkRejectDialog";
 import type { AdminRelinkItem, RelinkState } from "@/lib/api/accountRelink";
 import { REVIEW_TARGET_HOURS } from "@/lib/accountRequests";
 import { useAdminCachedResource } from "@/lib/useAdminCachedResource";
@@ -11,7 +13,7 @@ import { isCurrentAdminCacheIdentity } from "@/lib/adminCacheIdentity";
 import { useVisibleRefresh } from "@/lib/useVisibleRefresh";
 import PlatformGlyph from "../dashboard/PlatformGlyph";
 import { WEEK_MS, matchesQuery, type QueueCounts, type QueueStage } from "./accountQueueTypes";
-import { Banner, ConfirmDialog, CopyButton, ICONS, Icon, Spinner, StatusChip, btnGhost, btnPrimary, cardClass, fieldClass, formatDateTime, formatRelative, type Tone } from "./adminUi";
+import { Banner, ConfirmDialog, CopyButton, ICONS, Icon, Spinner, StatusChip, btnDanger, btnGhost, btnPrimary, cardClass, fieldClass, formatDateTime, formatRelative, type Tone } from "./adminUi";
 
 // Admin: replacement accounts. After the team permanently removes a creator's gig account, the creator stays approved
 // and links a fresh one from the gig page. This queue shows who still has to link one, which new accounts are ready
@@ -70,6 +72,7 @@ function Row({ item, now, expanded, onToggle, onDone, onNotice }: {
   const account = item.account;
   const [busy, setBusy] = useState<string | null>(null);
   const [dialog, setDialog] = useState<"approve" | "changes" | null>(null);
+  const [rejecting, setRejecting] = useState<RelinkRejectMode | null>(null);
   const [note, setNote] = useState("");
   const hours = hoursSince(item.waitingSince, now);
   const overdue = item.state === "review" && hours >= REVIEW_TARGET_HOURS;
@@ -104,6 +107,17 @@ function Row({ item, now, expanded, onToggle, onDone, onNotice }: {
   });
   const recheck = () => run("recheck", async () => {
     await post({ action: "recheck", applicationId: item.applicationId });
+    onDone();
+  });
+  const reject = (mode: RelinkRejectMode, reason: string, note: string) => run("reject", async () => {
+    const { mailStatus } = await post<{ mailStatus?: { sent: boolean; recipient?: string; reason?: string } }>({ action: "reject", applicationId: item.applicationId, mode, reason, note: note.trim() || undefined });
+    setRejecting(null);
+    onNotice({
+      tone: "success",
+      text: mode === "gig"
+        ? `${item.workerName ?? item.workerCode}'s approval for ${item.gigTitle} has ended.${mailNote(mailStatus)}`
+        : `@${account?.handle} turned down. ${item.workerName ?? item.workerCode} stays approved and can link a different account.${mailNote(mailStatus)}`,
+    });
     onDone();
   });
   const remind = () => run("remind", async () => {
@@ -217,6 +231,18 @@ function Row({ item, now, expanded, onToggle, onDone, onNotice }: {
                   ? <span className="inline-flex items-center gap-1 font-semibold text-[#b42318]"><Icon d={ICONS.lock} className="h-3 w-3" />Blocked from relinking</span>
                   : <span>Not blocked</span>}
               </p>
+              {item.rejected.length ? (
+                <div className="mt-2 border-t border-[#f0d3cf] pt-2">
+                  <p className="text-[11.5px] font-semibold text-[#3b443e]">Turned down before</p>
+                  <ul className="mt-1 space-y-1">
+                    {item.rejected.slice().reverse().map((r) => (
+                      <li key={r.handle + r.rejectedAt} className="text-[11.5px] leading-4 text-[#616a64]">
+                        <span className="font-semibold text-[#1a201c]">@{r.handle}</span> · {rejectReason(r.reason).label} · {formatRelative(r.rejectedAt)}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              ) : null}
               {item.removedHandles.length > 1 ? <p className="mt-1 text-[11.5px] font-medium text-[#9a5b00]">Removed {item.removedHandles.length} times on this gig: {Object.entries(item.removedHandles.reduce<Record<string, number>>((acc, h) => ({ ...acc, [`@${h}`]: (acc[`@${h}`] ?? 0) + 1 }), {})).map(([h, n]) => (n > 1 ? `${h} ×${n}` : h)).join(", ")}</p> : null}
             </div>
 
@@ -236,11 +262,14 @@ function Row({ item, now, expanded, onToggle, onDone, onNotice }: {
               <p className="text-[11.5px] text-[#7a827c]">
                 {hardFail ? "Fix the failed checks first: this account can't replace the removed one as it is." : isReady(item) ? "All checks pass. Open the profile to confirm it only carries gig content, then approve." : "Open the profile and confirm the flagged checks yourself before approving."}
               </p>
-              <div className="flex flex-wrap gap-2 sm:justify-end">
+              <div className="grid grid-cols-2 gap-2 sm:flex sm:flex-wrap sm:justify-end">
+                <button type="button" className={btnDanger} onClick={() => setRejecting("account")} disabled={busy !== null}>
+                  <Icon d={ICONS.x} />Reject
+                </button>
                 <button type="button" className={btnGhost} onClick={() => setDialog("changes")} disabled={busy !== null}>
                   <Icon d={ICONS.chat} />Request changes
                 </button>
-                <button type="button" className={btnPrimary} onClick={() => (isReady(item) ? void approve() : setDialog("approve"))} disabled={busy !== null || hardFail} title={hardFail ? "This account fails a required check." : undefined}>
+                <button type="button" className={`${btnPrimary} col-span-2 sm:col-span-1`} onClick={() => (isReady(item) ? void approve() : setDialog("approve"))} disabled={busy !== null || hardFail} title={hardFail ? "This account fails a required check." : undefined}>
                   {busy === "approve" ? <Spinner /> : <Icon d={ICONS.check} />}Approve and link
                 </button>
               </div>
@@ -250,12 +279,34 @@ function Row({ item, now, expanded, onToggle, onDone, onNotice }: {
               <p className="text-[11.5px] text-[#7a827c]">
                 {reminderWait > 0 ? `You can remind them again in ${Math.ceil(reminderWait)}h.` : item.state === "changes" ? "The email repeats your note with a link to update the account." : "The email has their bio code and a link straight to the gig's account setup."}
               </p>
-              <button type="button" className={btnGhost} onClick={() => void remind()} disabled={busy !== null || reminderWait > 0}>
-                {busy === "remind" ? <Spinner className="border-[#1a201c]/20 border-t-[#1a201c]" /> : <Icon d={ICONS.send} />}Remind creator
-              </button>
+              <div className="flex flex-wrap gap-2 sm:justify-end">
+                <button type="button" className={btnDanger} onClick={() => setRejecting("gig")} disabled={busy !== null}>
+                  <Icon d={ICONS.x} />End approval
+                </button>
+                <button type="button" className={btnGhost} onClick={() => void remind()} disabled={busy !== null || reminderWait > 0}>
+                  {busy === "remind" ? <Spinner className="border-[#1a201c]/20 border-t-[#1a201c]" /> : <Icon d={ICONS.send} />}Remind creator
+                </button>
+              </div>
             </div>
           ) : null}
         </div>
+      ) : null}
+
+      {rejecting ? (
+        <RelinkRejectDialog
+          who={item.workerName ?? item.workerCode}
+          gigTitle={item.gigTitle}
+          removedHandle={item.removed.handle}
+          newHandle={account?.handle ?? null}
+          removals={item.removedHandles.length}
+          rejectedBefore={item.rejected.length}
+          checks={item.checks}
+          initialMode={rejecting}
+          canRejectAccount={!!account && item.state !== "approved"}
+          busy={busy === "reject"}
+          onCancel={() => setRejecting(null)}
+          onConfirm={(mode, reason, note) => void reject(mode, reason, note)}
+        />
       ) : null}
 
       {dialog ? (

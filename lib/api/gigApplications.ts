@@ -43,6 +43,8 @@ export type ProposalPayload = {
   removedAccounts?: RemovedAccountRecord[];
   /** Last reminder to link a replacement account (one a day at most). */
   relinkRemindedAt?: string;
+  /** Replacement accounts the team turned down (server-owned, like removedAccounts). */
+  rejectedAccounts?: import("@/lib/accountSetup").RejectedAccountRecord[];
 };
 
 type EncodedWorkerPayload = {
@@ -350,6 +352,9 @@ export async function applyApplicationUpdate(actor: ApplicationActor, id: string
     const storedReminder = decodeWorkerName(prevRow.worker_name).proposal?.relinkRemindedAt;
     delete proposal.relinkRemindedAt;
     if (storedReminder) proposal.relinkRemindedAt = storedReminder;
+    const storedRejected = decodeWorkerName(prevRow.worker_name).proposal?.rejectedAccounts;
+    delete proposal.rejectedAccounts;
+    if (storedRejected?.length) proposal.rejectedAccounts = storedRejected;
     if (updates.status === "Accepted" && prevRow.status !== "Accepted") {
       const { data: gig, error: gigError } = await sb.from("gigs").select("gig_type").eq("id", String(prevRow.gig_id)).maybeSingle();
       databaseError(gigError);

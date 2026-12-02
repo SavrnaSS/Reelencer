@@ -390,6 +390,8 @@ export function ConfirmDialog({
   onConfirm,
   onCancel,
   children,
+  confirmDisabled = false,
+  wide = false,
 }: {
   title: string;
   body: React.ReactNode;
@@ -400,11 +402,15 @@ export function ConfirmDialog({
   onConfirm: () => void;
   onCancel: () => void;
   children?: React.ReactNode;
+  /** Keeps the confirm button off until the dialog's own inputs are complete. */
+  confirmDisabled?: boolean;
+  /** Room for a form inside the dialog. */
+  wide?: boolean;
 }) {
   useEscape(!busy, onCancel);
   return (
     <Overlay onClose={() => !busy && onCancel()} labelledBy="confirm-dialog-title">
-      <div className="w-full max-w-md rounded-t-[18px] bg-[#fff] p-5 shadow-[0_24px_64px_-16px_rgba(15,20,17,0.4)] sm:rounded-[18px]">
+      <div className={`max-h-[92dvh] w-full overflow-y-auto rounded-t-[18px] bg-[#fff] p-5 shadow-[0_24px_64px_-16px_rgba(15,20,17,0.4)] sm:rounded-[18px] ${wide ? "max-w-xl" : "max-w-md"}`}>
         <div className="flex items-start gap-3">
           <span
             className={`flex size-10 shrink-0 items-center justify-center rounded-full ${
@@ -427,8 +433,8 @@ export function ConfirmDialog({
           </button>
           <button
             type="button"
-            className={tone === "danger" ? `${btnBase} h-9 bg-[#b42318] px-4 text-[#fff] hover:bg-[#9a1d14]` : btnPrimary}
-            disabled={busy}
+            className={tone === "danger" ? `${btnBase} h-9 bg-[#b42318] px-4 text-[#fff] hover:bg-[#9a1d14] disabled:opacity-50` : btnPrimary}
+            disabled={busy || confirmDisabled}
             onClick={onConfirm}
           >
             {busy ? <Spinner /> : null}
