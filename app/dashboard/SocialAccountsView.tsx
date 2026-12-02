@@ -1465,8 +1465,10 @@ function AccountDetail({
   );
 }
 
-export default function SocialAccountsView({ onFindGigs, state, userId, removed = [], onRelink }: {
+export default function SocialAccountsView({ onFindGigs, state, userId, removed = [], removedReady = true, onRelink }: {
   onFindGigs: () => void; state: SocialAccountsState; userId: string | null;
+  /** Applications (where removals live) have loaded; until then an empty list can't be told apart from "removed". */
+  removedReady?: boolean;
   /** Accounts the team permanently removed, from the creator's applications. */
   removed?: RemovedAccountItem[];
   /** Opens the gig's account setup to link a fresh account. */
@@ -1481,7 +1483,10 @@ export default function SocialAccountsView({ onFindGigs, state, userId, removed 
   // Check deadlines frequently; the server still limits Instagram reads to once per five minutes.
   useVisibleRefresh(refresh, 30_000);
 
-  if (load.state === "loading") {
+  // An empty account list is only final once the applications are in: otherwise "No linked accounts yet" would flash
+  // before a removed account's banner and relink card arrive.
+  const waitingForRemovals = load.state === "ready" && !removedReady && !load.accounts.length && !(load.accountIssues ?? []).length;
+  if (load.state === "loading" || waitingForRemovals) {
     return (
       <div className="space-y-4" aria-busy="true" aria-label="Loading accounts">
         <Skeleton className="h-24 rounded-2xl" />

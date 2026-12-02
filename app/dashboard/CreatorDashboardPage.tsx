@@ -7195,7 +7195,7 @@ export default function DashboardPage() {
             <PageHeader title={copy.title} description={copy.description} />
           </DashboardReveal>
           <DashboardReveal delay={90} className="mt-5">
-            <SocialAccountsView state={socialAccounts} userId={profileUserId} onFindGigs={() => navigateFromView("find")} removed={removedAccountItems} onRelink={openRelinkSetup} />
+            <SocialAccountsView state={socialAccounts} userId={profileUserId} onFindGigs={() => navigateFromView("find")} removed={removedAccountItems} removedReady={!loading} onRelink={openRelinkSetup} />
           </DashboardReveal>
         </section>
       );
