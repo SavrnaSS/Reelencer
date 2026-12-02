@@ -889,7 +889,7 @@ function AccountDetail({
           <div className="mt-1.5 text-[11.5px] text-[#8a928c]">{viewSummary.measured ? `${viewSummary.measured} measured reel${viewSummary.measured === 1 ? "" : "s"} · ${formatCompact(Math.round(viewSummary.average ?? 0))} average views` : countedPosts.length ? "Waiting for public view counts" : "Submit a reel to track its views"}</div>
           {viewSummary.missing ? <p className="mt-1.5 text-[11.5px] text-[#9b6109]">{viewSummary.missing} reel{viewSummary.missing === 1 ? "" : "s"} without a view count</p> : null}
           {viewSummary.oldestCapturedAt ? <p className="mt-1.5 text-[10.5px] text-[#8a928c]">Counts measured {formatRelative(viewSummary.oldestCapturedAt).toLowerCase()}</p> : null}
-          <p className="mt-1.5 text-[10.5px] text-[#8a928c]">Automatic checks every 5 minutes; access limits can delay updates.</p>
+          <p className="mt-1.5 text-[10.5px] text-[#8a928c]">Checked every few minutes while you have recently approved reels, and each time you open this page. Access limits can delay updates.</p>
         </div>
         {earnings?.basis === "views" && earnings.plan ? (
           <PlanEarningsTile
@@ -1127,7 +1127,7 @@ function AccountDetail({
           ) : null}
         </div>
 
-        {platform.id === "instagram" && account.sync?.available && account.status === "active" ? <p className="mt-2 text-[11px] text-[#8a928c]">Automatic checks run every 5 minutes, with longer waits when Instagram limits access. Discovered reels appear here for review. Submit a link to fetch a reel now.</p> : null}
+        {platform.id === "instagram" && account.sync?.available && account.status === "active" ? <p className="mt-2 text-[11px] text-[#8a928c]">Accounts with recently approved reels are checked every few minutes; others a few times a day and whenever you open this page. Discovered reels appear here for review. Submit a link to fetch a reel now.</p> : null}
 
         {/* Toolbar: status filter · sort · view · submit */}
         {account.posts.length || (account.status === "active" && statsEnabled) ? (

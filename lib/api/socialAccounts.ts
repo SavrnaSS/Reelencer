@@ -261,7 +261,8 @@ export async function listCreatorAccounts(aliases: string[], sync = false): Prom
     };
     let rows = await load();
     if (sync) {
-      const result = await syncStale(sb, rows, SYNC_STALE_HOURS * 3_600_000, 9_000);
+      // The creator is viewing their own accounts: also refresh any not checked in the last few minutes.
+      const result = await syncStale(sb, rows, SYNC_STALE_HOURS * 3_600_000, 9_000, 2, { viewer: true });
       if (result.due) rows = await load();
     }
     const hydrated = await hydrate(sb, rows, "creator");
