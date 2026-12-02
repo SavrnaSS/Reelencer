@@ -2,7 +2,7 @@ import test, { before, after, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { PGlite } from "@electric-sql/pglite";
-import { adaptiveSyncInterval, HOT_REEL_SYNC_INTERVAL_MS, PROFILE_SYNC_INTERVAL_MS, QUIET_PROFILE_SYNC_INTERVAL_MS, API_SYNC_INTERVAL_MS, storedSyncState, syncPresentation } from "../../lib/socialSyncSchedule";
+import { adaptiveSyncInterval, API_SYNC_INTERVAL_MS, PRIORITY_SYNC_INTERVAL_MS, storedSyncState, syncPresentation, syncPriority } from "../../lib/socialSyncSchedule";
 import { mergeSyncedCount } from "../../lib/api/socialSync";
 
 // The monotonic sync merge (202610300004) against a minimal posts table.
@@ -58,14 +58,32 @@ test("the in-app fallback applies the same rule", () => {
   assert.equal(mergeSyncedCount(5, undefined), undefined);
 });
 
-test("fresh reels are checked more often, quiet profiles less", () => {
+test("recently approved reels are synced most often, idle accounts least", () => {
   const now = Date.parse(at);
-  const daysAgo = (days: number) => now - days * 86_400_000;
-  assert.equal(adaptiveSyncInterval("Instagram", daysAgo(1), now), HOT_REEL_SYNC_INTERVAL_MS);
-  assert.equal(adaptiveSyncInterval("Instagram", daysAgo(7), now), PROFILE_SYNC_INTERVAL_MS);
-  assert.equal(adaptiveSyncInterval("Instagram", daysAgo(40), now), QUIET_PROFILE_SYNC_INTERVAL_MS);
-  assert.equal(adaptiveSyncInterval("Instagram", undefined, now), PROFILE_SYNC_INTERVAL_MS);
-  assert.equal(adaptiveSyncInterval("YouTube", daysAgo(1), now), API_SYNC_INTERVAL_MS);
+  const posted = (days: number) => new Date(now - days * 86_400_000).toISOString();
+  const approved = (days: number) => ({ status: "approved", posted_at: posted(days) });
+  assert.equal(syncPriority([approved(1)], now), "hot");
+  assert.equal(syncPriority([approved(7)], now), "warm");
+  assert.equal(syncPriority([approved(40), { status: "submitted", posted_at: posted(1) }], now), "review");
+  assert.equal(syncPriority([approved(20)], now), "cool");
+  assert.equal(syncPriority([approved(40)], now), "idle");
+  assert.equal(syncPriority([], now), "idle");
+  // Only approved reels earn: a fresh rejected or removed reel doesn't raise the priority.
+  assert.equal(syncPriority([{ status: "rejected", posted_at: posted(1) }], now), "idle");
+  assert.equal(syncPriority([{ ...approved(1), removed_at: posted(0) }], now), "idle");
+  // A fresh approved reel outranks a pending one.
+  assert.equal(syncPriority([approved(2), { status: "submitted", posted_at: posted(0) }], now), "hot");
+
+  assert.equal(adaptiveSyncInterval("Instagram", "hot"), 5 * 60_000);
+  assert.equal(adaptiveSyncInterval("Instagram", "idle"), PRIORITY_SYNC_INTERVAL_MS.idle);
+  assert.equal(adaptiveSyncInterval("YouTube", "hot"), API_SYNC_INTERVAL_MS, "API platforms stay within quota");
+  assert.equal(adaptiveSyncInterval("YouTube", "idle"), PRIORITY_SYNC_INTERVAL_MS.idle);
+});
+
+test("an idle account on its 6-hour schedule still reads as up to date", () => {
+  const now = Date.parse(at);
+  const sync = storedSyncState({ status: "active", sync_status: "ok", last_synced_at: new Date(now - 3 * 3_600_000).toISOString(), next_sync_at: new Date(now + 3 * 3_600_000).toISOString() });
+  assert.equal(syncPresentation({ status: "active", platform: "Instagram", sync }, now).label, "Up to date");
 });
 
 test("an account checked on a quiet schedule still reads as up to date", () => {

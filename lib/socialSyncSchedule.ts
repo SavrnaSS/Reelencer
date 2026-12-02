@@ -26,20 +26,58 @@ export function syncInterval(platform: string) {
  */
 export function syncDueAt(platform: string, lastSyncedAt: string, nextSyncAt?: string | null) {
   const instagram = accountPlatformFor(platform).id === "instagram";
-  const latest = Date.parse(lastSyncedAt) + (instagram ? QUIET_PROFILE_SYNC_INTERVAL_MS : API_SYNC_INTERVAL_MS);
+  // The slowest tier (idle) is the longest any healthy account waits.
+  const latest = Date.parse(lastSyncedAt) + Math.max(PRIORITY_SYNC_INTERVAL_MS.idle, instagram ? 0 : API_SYNC_INTERVAL_MS);
   const scheduled = Date.parse(String(nextSyncAt ?? ""));
   return Number.isFinite(scheduled) ? Math.min(scheduled, latest) : Date.parse(lastSyncedAt) + syncInterval(platform);
 }
 
-export const HOT_REEL_SYNC_INTERVAL_MS = 2 * 60_000;
-export const QUIET_PROFILE_SYNC_INTERVAL_MS = 15 * 60_000;
-export function adaptiveSyncInterval(platform: string, newestPostAt: number | undefined, now = Date.now()) {
-  if (accountPlatformFor(platform).id !== "instagram") return API_SYNC_INTERVAL_MS;
-  if (newestPostAt === undefined) return PROFILE_SYNC_INTERVAL_MS;
-  const age = now - newestPostAt;
-  if (age <= 3 * 86_400_000) return HOT_REEL_SYNC_INTERVAL_MS;
-  if (age <= 14 * 86_400_000) return PROFILE_SYNC_INTERVAL_MS;
-  return QUIET_PROFILE_SYNC_INTERVAL_MS;
+/**
+ * How much a fresh sync is worth, from the account's reels. Earnings follow views on approved reels, and those move
+ * fastest in a reel's first days, so recently approved reels come first. Mirrored in claim_social_sync_accounts.
+ *   hot    approved reel posted in the last 3 days
+ *   warm   approved reel posted in the last 14 days
+ *   review a reel is waiting for review (the team needs its views to decide)
+ *   cool   approved reel posted in the last 30 days
+ *   idle   nothing approved or pending
+ */
+export type SyncPriority = "hot" | "warm" | "review" | "cool" | "idle";
+export type PriorityReel = { status?: unknown; posted_at?: unknown; removed_at?: unknown };
+
+const DAY = 86_400_000;
+export const SYNC_PRIORITY_RANK: Record<SyncPriority, number> = { hot: 0, warm: 1, review: 2, cool: 3, idle: 4 };
+export const PRIORITY_SYNC_INTERVAL_MS: Record<SyncPriority, number> = {
+  hot: 5 * 60_000,
+  warm: 20 * 60_000,
+  review: 30 * 60_000,
+  cool: 60 * 60_000,
+  idle: 6 * 3_600_000,
+};
+/** A creator opening their own accounts refreshes one that hasn't been checked for this long, whatever its tier. */
+export const VIEWER_REFRESH_MS = 15 * 60_000;
+
+export function syncPriority(reels: PriorityReel[], now = Date.now()): SyncPriority {
+  let newestApproved = -Infinity;
+  let pending = false;
+  for (const reel of reels) {
+    if (reel.removed_at) continue;
+    if (reel.status === "submitted") pending = true;
+    if (reel.status !== "approved") continue;
+    const posted = Date.parse(String(reel.posted_at ?? ""));
+    if (Number.isFinite(posted) && posted > newestApproved) newestApproved = posted;
+  }
+  const age = now - newestApproved;
+  if (age <= 3 * DAY) return "hot";
+  if (age <= 14 * DAY) return "warm";
+  if (pending) return "review";
+  if (age <= 30 * DAY) return "cool";
+  return "idle";
+}
+
+/** When a successfully synced account is next due, by its priority. API-backed platforms never go faster than their quota allows. */
+export function adaptiveSyncInterval(platform: string, priority: SyncPriority) {
+  const interval = PRIORITY_SYNC_INTERVAL_MS[priority];
+  return accountPlatformFor(platform).id === "instagram" ? interval : Math.max(API_SYNC_INTERVAL_MS, interval);
 }
 
 export function classifySyncError(error: unknown): SyncErrorCode {
