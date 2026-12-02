@@ -65,6 +65,78 @@ const shortDate = (value?: string) => {
 };
 
 /* ------------------------------------------------------------------------------------------------
+ * Responsiveness probe: when opening an editor is slow, report what kept the browser busy (Chrome's Long
+ * Animation Frames and Event Timing APIs). Admin-only; nothing is sent anywhere.
+ * ---------------------------------------------------------------------------------------------- */
+
+type BusyScript = { label: string; duration: number };
+type BusyFrame = { start: number; end: number; scripts: BusyScript[] };
+const busyFrames: BusyFrame[] = [];
+let busyObserver: PerformanceObserver | null = null;
+let lastPressAt = 0;
+
+function scriptLabel(script: { invoker?: string; invokerType?: string; sourceFunctionName?: string; sourceURL?: string }) {
+  const invoker = String(script.invoker || script.invokerType || "script");
+  const where = [script.sourceFunctionName, String(script.sourceURL ?? "").split("/").pop()?.split("?")[0]].filter(Boolean).join(" @ ");
+  return where ? `${invoker} (${where})` : invoker;
+}
+
+function startBusyProbe() {
+  if (busyObserver || typeof PerformanceObserver === "undefined") return;
+  if (!PerformanceObserver.supportedEntryTypes?.includes("long-animation-frame")) return;
+  busyObserver = new PerformanceObserver((list) => {
+    for (const entry of list.getEntries() as (PerformanceEntry & { scripts?: { duration: number }[] })[]) {
+      busyFrames.push({
+        start: entry.startTime,
+        end: entry.startTime + entry.duration,
+        scripts: (entry.scripts ?? []).map((script) => ({ label: scriptLabel(script as never), duration: Math.round(script.duration) })),
+      });
+    }
+    if (busyFrames.length > 80) busyFrames.splice(0, busyFrames.length - 80);
+  });
+  busyObserver.observe({ type: "long-animation-frame", buffered: true });
+}
+
+function busyReport(from: number, to: number) {
+  const overlapping = busyFrames.filter((frame) => frame.end > from && frame.start < to);
+  const busy = overlapping.reduce((sum, frame) => sum + Math.min(frame.end, to) - Math.max(frame.start, from), 0);
+  const byLabel = new Map<string, number>();
+  for (const frame of overlapping) for (const script of frame.scripts) byLabel.set(script.label, (byLabel.get(script.label) ?? 0) + script.duration);
+  const top = [...byLabel].sort((a, b) => b[1] - a[1]).slice(0, 3);
+  return { busy: Math.round(busy), top };
+}
+
+function useOpenTiming() {
+  const [report, setReport] = useState<string | null>(null);
+  useEffect(() => {
+    const pressedAt = lastPressAt;
+    lastPressAt = 0;
+    if (!pressedAt) return;
+    let frame = 0;
+    let timer = 0;
+    // After the next paint: the moment the editor is actually on screen.
+    frame = requestAnimationFrame(() => {
+      timer = window.setTimeout(() => {
+        const shownAt = performance.now();
+        const total = Math.round(shownAt - pressedAt);
+        // Long-animation-frame entries arrive just after the frame ends; read them a moment later.
+        window.setTimeout(() => {
+          const { busy, top } = busyReport(pressedAt, shownAt);
+          const detail = top.map(([label, ms]) => `${label} ${ms} ms`).join(" · ");
+          console.info("[whatsapp-invite] Set up opened", { totalMs: total, busyMs: busy, scripts: top });
+          if (total >= 250) setReport(`Opened in ${(total / 1000).toFixed(2)} s${busy ? ` · browser busy ${busy} ms` : ""}${detail ? `: ${detail}` : ""}`);
+        }, 120);
+      }, 0);
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      window.clearTimeout(timer);
+    };
+  }, []);
+  return report;
+}
+
+/* ------------------------------------------------------------------------------------------------
  * Editor: owns its own form state, so typing re-renders only the editor.
  * ---------------------------------------------------------------------------------------------- */
 
@@ -92,6 +164,7 @@ function GigEditor({
   const [confirmRemove, setConfirmRemove] = useState(false);
   const formRef = useRef<HTMLFormElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const slowOpen = useOpenTiming();
 
   // Focus without the browser jumping, then scroll only if the editor is actually off screen.
   useEffect(() => {
@@ -145,7 +218,7 @@ function GigEditor({
   return (
     <form
       ref={formRef}
-      className="space-y-3.5 border-t border-[#eef0ec] bg-[#fafbf9] px-3 py-3.5 motion-safe:animate-[slideDown_180ms_cubic-bezier(0.22,1,0.36,1)] sm:px-3.5"
+      className="space-y-3.5 border-t border-[#eef0ec] bg-[#fafbf9] px-3 py-3.5 sm:px-3.5"
       onSubmit={(e) => {
         e.preventDefault();
         void save();
@@ -265,6 +338,8 @@ function GigEditor({
         <Switch checked={enabled} onChange={setEnabled} label="Turn on now" />
       </label>
 
+      {slowOpen ? <p className="break-words font-mono text-[10.5px] leading-4 text-[#8a928c]">{slowOpen}</p> : null}
+
       {error ? (
         <p role="alert" className="text-[12px] font-medium text-[#b42318]">
           {error}
@@ -368,14 +443,17 @@ const GigRow = memo(function GigRow({
             openedOnPress.current = false;
             if (e.button !== 0 || editing) return;
             openedOnPress.current = true;
+            // The event's own timestamp: when the press happened, including any wait before this handler ran.
+            lastPressAt = e.timeStamp;
             onEdit(gig.id);
           }}
-          onClick={() => {
+          onClick={(e) => {
             // The click that follows the opening press must not close it again.
             if (openedOnPress.current) {
               openedOnPress.current = false;
               return;
             }
+            if (!editing) lastPressAt = e.timeStamp;
             onEdit(editing ? null : gig.id);
           }}
           className={`${editing || config ? btnGhost : btnPrimary} h-8 shrink-0 touch-manipulation px-3 text-[12.5px] active:scale-[0.97]`}
@@ -499,6 +577,8 @@ function WhatsAppAutoInviteDrawer({ gigs, onClose }: { gigs: GigOption[]; onClos
       document.removeEventListener("visibilitychange", onVisible);
     };
   }, [load, hasQueued]);
+
+  useEffect(() => startBusyProbe(), []);
 
   // Esc closes the editor first, then the drawer. The page behind doesn't scroll while open.
   useEffect(() => {
