@@ -45,6 +45,12 @@ function waitLabel(hours: number) {
   return `${Math.round(hours / 24)}d`;
 }
 const isReady = (item: AdminRelinkItem) => item.state === "review" && item.risk === "low";
+const handleKey = (handle: string) => handle.trim().replace(/^@+/, "").toLowerCase();
+/** How often the latest removed handle was removed from this gig. */
+const sameHandleRemovals = (item: AdminRelinkItem) => item.removedHandles.filter((h) => handleKey(h) === handleKey(item.removed.handle)).length || 1;
+/** What the creator is asked for on their gig page: a fresh account once the handle is blocked or removed repeatedly. */
+const needsFresh = (item: AdminRelinkItem) => item.removed.blockRelink || sameHandleRemovals(item) > 1;
+const canRemind = (item: AdminRelinkItem, now: number) => (item.state === "awaiting" || item.state === "changes") && (!item.remindedAt || hoursSince(item.remindedAt, now) >= REMINDER_HOURS);
 
 async function post<T>(body: Record<string, unknown>): Promise<T> {
   const res = await fetch(ENDPOINT, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
@@ -107,7 +113,7 @@ function Row({ item, now, expanded, onToggle, onDone, onNotice }: {
 
   return (
     <li className={`transition ${expanded ? "bg-[#fafbf9]" : ""}`}>
-      <button type="button" onClick={onToggle} aria-expanded={expanded} className="flex w-full items-center gap-3 px-3.5 py-3 text-left hover:bg-[#fafbf9] sm:px-4">
+      <button type="button" onClick={onToggle} aria-expanded={expanded} className="flex w-full items-center gap-2.5 px-3.5 py-3 text-left hover:bg-[#fafbf9] sm:gap-3 sm:px-4">
         <span className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] ${account ? "bg-[#eef1ed] text-[#2b5d4a]" : "bg-[#f6f2e8] text-[#9a5b00]"}`}>
           <PlatformGlyph platform={platform} className="h-4.5 w-4.5" />
         </span>
@@ -123,11 +129,15 @@ function Row({ item, now, expanded, onToggle, onDone, onNotice }: {
               </span>
             )}
             {account && item.state !== "approved" ? <StatusChip tone={RISK_TONE[item.risk]} label={RELINK_RISK_LABEL[item.risk]} /> : <StatusChip tone={item.state === "approved" ? "success" : item.state === "changes" ? "warning" : "neutral"} label={STATE_LABEL[item.state]} />}
-            {item.removedHandles.length > 1 ? <span className="text-[11px] font-semibold text-[#9a5b00]">{item.removedHandles.length} removals</span> : null}
+            {item.removed.blockRelink ? (
+              <span className="inline-flex items-center gap-1 rounded-full bg-[#fdf0ef] px-1.5 py-px text-[10.5px] font-semibold text-[#b42318]"><Icon d={ICONS.lock} className="h-2.5 w-2.5" />Blocked</span>
+            ) : null}
+            {sameHandleRemovals(item) > 1 ? <span className="rounded-full bg-[#fbe7c2] px-1.5 py-px text-[10.5px] font-semibold text-[#7a4a0c]">Removed {sameHandleRemovals(item)}×</span> : item.removedHandles.length > 1 ? <span className="rounded-full bg-[#fbe7c2] px-1.5 py-px text-[10.5px] font-semibold text-[#7a4a0c]">{item.removedHandles.length} removals</span> : null}
           </span>
           <span className="mt-0.5 block truncate text-[11.5px] text-[#7a827c]">
             {item.workerName ?? item.workerCode} · {item.gigTitle}
             {issues.length && item.state !== "approved" ? <span className="text-[#9a5b00]"> · {issues.map((c) => c.label.toLowerCase()).join(", ")}</span> : null}
+            {!account && item.remindedAt ? <span className="hidden sm:inline"> · reminded {formatRelative(item.remindedAt)}</span> : null}
           </span>
         </span>
         <span className="shrink-0 text-right">
@@ -139,7 +149,7 @@ function Row({ item, now, expanded, onToggle, onDone, onNotice }: {
 
       {expanded ? (
         <div className="space-y-3 px-3.5 pb-4 sm:px-4">
-          <div className={`grid gap-3 ${account ? "md:grid-cols-3" : "md:grid-cols-2"}`}>
+          <div className={`grid gap-3 ${account ? "md:grid-cols-2 xl:grid-cols-3" : "md:grid-cols-2"}`}>
             {account ? (
               <div className="rounded-[12px] border border-[#e3e5e1] bg-white p-3">
                 <div className="flex items-center justify-between gap-2">
@@ -199,8 +209,12 @@ function Row({ item, now, expanded, onToggle, onDone, onNotice }: {
             <div className="rounded-[12px] border border-[#f0d3cf] bg-[#fdf8f7] p-3">
               <p className="text-[12px] font-semibold text-[#3b443e]">Removed account</p>
               <p className="mt-2 text-[12px] leading-5 text-[#3b443e]">{item.removed.headline}</p>
-              <p className="mt-1.5 text-[11.5px] text-[#7a827c]">
-                Removed {formatDateTime(item.removed.removedAt)} · {item.removed.blockRelink ? "handle blocked" : "handle not blocked"}
+              <p className="mt-1.5 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11.5px] text-[#7a827c]">
+                <span>Removed {formatDateTime(item.removed.removedAt)}</span>
+                <span aria-hidden="true">·</span>
+                {item.removed.blockRelink
+                  ? <span className="inline-flex items-center gap-1 font-semibold text-[#b42318]"><Icon d={ICONS.lock} className="h-3 w-3" />Blocked from relinking</span>
+                  : <span>Not blocked</span>}
               </p>
               {item.removedHandles.length > 1 ? <p className="mt-1 text-[11.5px] font-medium text-[#9a5b00]">Removed {item.removedHandles.length} times on this gig: {Object.entries(item.removedHandles.reduce<Record<string, number>>((acc, h) => ({ ...acc, [`@${h}`]: (acc[`@${h}`] ?? 0) + 1 }), {})).map(([h, n]) => (n > 1 ? `${h} ×${n}` : h)).join(", ")}</p> : null}
             </div>
@@ -209,7 +223,7 @@ function Row({ item, now, expanded, onToggle, onDone, onNotice }: {
               <div className="rounded-[12px] border border-[#e3e5e1] bg-white p-3">
                 <p className="text-[12px] font-semibold text-[#3b443e]">Creator</p>
                 <p className="mt-2 text-[12px] leading-5 text-[#3b443e]">
-                  Still approved for {item.gigTitle}. Their gig page asks for a fresh {platform.label} account; nothing is tracked or paid until one is approved here.
+                  Still approved for {item.gigTitle}. Their Linked page, Jobs card and gig page ask for {needsFresh(item) ? "a fresh" : "a new"} {platform.label} account{item.removed.blockRelink ? `, and @${item.removed.handle} is refused if they try it again` : ""}. Nothing is tracked or paid until one is approved here.
                 </p>
                 <p className="mt-1.5 text-[11.5px] text-[#7a827c]">{item.remindedAt ? `Last reminded ${formatRelative(item.remindedAt)}` : "Not reminded yet"} · {item.workerCode}</p>
               </div>
@@ -282,7 +296,9 @@ function Row({ item, now, expanded, onToggle, onDone, onNotice }: {
 
 export default function RelinkQueue({ adminId, onLinked }: { adminId: string; onLinked?: () => void }) {
   const [notice, setNotice] = useState<{ tone: "success" | "danger"; text: string } | null>(null);
-  const [filter, setFilter] = useState<Filter>("review");
+  // null: follow the work (the first tab with items); a click pins the tab.
+  const [filter, setFilter] = useState<Filter | null>(null);
+  const [bulk, setBulk] = useState<{ done: number; total: number } | null>(null);
   const [expanded, setExpanded] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
 
@@ -340,8 +356,32 @@ export default function RelinkQueue({ adminId, onLinked }: { adminId: string; on
     stale: groups.creator.filter((i) => hoursSince(i.waitingSince, now) >= 72).length,
   }), [groups, now]);
 
-  // Show the review tab while there's work in it; otherwise land on whatever has items.
-  const shown: Filter = groups[filter].length || filter === "review" ? filter : "review";
+  const remindable = useMemo(() => groups.creator.filter((i) => canRemind(i, now)), [groups, now]);
+  // Land on the first tab with work in it, so an empty "To approve" never hides creators who need a nudge.
+  const shown: Filter = filter ?? (groups.review.length ? "review" : groups.creator.length ? "creator" : groups.approved.length ? "approved" : "review");
+  const remindAll = async () => {
+    const targets = remindable;
+    if (!targets.length || bulk) return;
+    setBulk({ done: 0, total: targets.length });
+    let sent = 0;
+    const failed: string[] = [];
+    for (const item of targets) {
+      try {
+        const { mailStatus } = await post<{ mailStatus?: { sent: boolean } }>({ action: "remind", applicationId: item.applicationId });
+        if (mailStatus?.sent === false) failed.push(item.workerName ?? item.workerCode);
+        else sent += 1;
+      } catch {
+        failed.push(item.workerName ?? item.workerCode);
+      }
+      setBulk((current) => (current ? { ...current, done: current.done + 1 } : current));
+    }
+    setBulk(null);
+    setNotice(failed.length
+      ? { tone: "danger", text: `${sent} reminder${sent === 1 ? "" : "s"} sent. Not sent to ${failed.join(", ")}.` }
+      : { tone: "success", text: `${sent} creator${sent === 1 ? "" : "s"} reminded to link a new account.` });
+    void refresh({ force: true });
+    setNow(Date.now());
+  };
   if (items && !items.length && !error) return null;
   const visible = groups[shown];
   const done = (linked?: boolean) => {
@@ -352,25 +392,51 @@ export default function RelinkQueue({ adminId, onLinked }: { adminId: string; on
 
   return (
     <section className={`${cardClass} overflow-hidden`} aria-labelledby="relink-queue-title">
-      <div className="flex flex-col gap-3 border-b border-[#eef0ec] p-3.5 sm:flex-row sm:items-center sm:justify-between sm:p-4">
-        <div className="min-w-0">
-          <h2 id="relink-queue-title" className="text-[15px] font-semibold text-[#1a201c]">Replacement accounts</h2>
-          <p className="mt-0.5 text-[12.5px] text-[#616a64]">
-            {groups.review.length
-              ? `${groups.review.length} new account${groups.review.length === 1 ? "" : "s"} to approve · ${stats.ready} ready${stats.overdue ? ` · ${stats.overdue} over ${REVIEW_TARGET_HOURS}h` : ""}`
-              : "No new accounts waiting for review."}
-            {groups.creator.length ? ` · ${groups.creator.length} creator${groups.creator.length === 1 ? "" : "s"} yet to link one${stats.stale ? ` (${stats.stale} for 3+ days)` : ""}` : ""}
-          </p>
+      <div className="@container border-b border-[#eef0ec]">
+        <div className="flex flex-col gap-3 p-3.5 sm:p-4 @3xl:flex-row @3xl:items-center @3xl:justify-between">
+          <div className="flex min-w-0 items-start gap-3">
+            <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-[#f6f2e8] text-[#9a5b00]">
+              <Icon d={ICONS.refresh} className="h-4 w-4" />
+            </span>
+            <div className="min-w-0">
+              <h2 id="relink-queue-title" className="text-[15px] font-semibold text-[#1a201c]">Replacement accounts</h2>
+              <p className="mt-0.5 text-[12.5px] leading-5 text-[#616a64]">
+                {groups.review.length
+                  ? `${groups.review.length} new account${groups.review.length === 1 ? "" : "s"} to approve${stats.ready ? `, ${stats.ready} ready` : ""}.`
+                  : groups.creator.length
+                    ? `Nothing to approve. ${groups.creator.length} creator${groups.creator.length === 1 ? " hasn't" : "s haven't"} linked a replacement yet.`
+                    : "Creators whose account was removed link a fresh one here for approval."}
+              </p>
+            </div>
+          </div>
+          <div role="tablist" aria-label="Replacement accounts" className="dashboard-chip-scroller -mx-3.5 flex gap-1 overflow-x-auto px-3.5 sm:-mx-4 sm:px-4 @3xl:mx-0 @3xl:px-0">
+            {([{ id: "review", label: "To approve" }, { id: "creator", label: "Waiting on creator" }, { id: "approved", label: "Approved" }] as const).map((f) => (
+              <button key={f.id} type="button" role="tab" onClick={() => setFilter(f.id)} aria-selected={shown === f.id}
+                className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[9px] px-2.5 text-[12.5px] font-semibold transition ${shown === f.id ? "bg-[#1f2b24] text-white" : "text-[#4b544e] hover:bg-[#f1f3f0]"}`}>
+                {f.label}
+                <span className={`rounded-full px-1.5 text-[10.5px] tabular-nums ${shown === f.id ? "bg-white/20" : (f.id === "review" || f.id === "creator") && groups[f.id].length ? "bg-[#fdf1dc] text-[#9a5b00]" : "bg-[#eef0ed]"}`}>{groups[f.id].length}</span>
+              </button>
+            ))}
+          </div>
         </div>
-        <div className="dashboard-chip-scroller flex gap-1 overflow-x-auto">
-          {([{ id: "review", label: "To approve" }, { id: "creator", label: "Waiting on creator" }, { id: "approved", label: "Approved" }] as const).map((f) => (
-            <button key={f.id} type="button" onClick={() => setFilter(f.id)} aria-pressed={shown === f.id}
-              className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[9px] px-2.5 text-[12.5px] font-semibold transition ${shown === f.id ? "bg-[#1f2b24] text-white" : "text-[#4b544e] hover:bg-[#f1f3f0]"}`}>
-              {f.label}
-              <span className={`rounded-full px-1.5 text-[10.5px] tabular-nums ${shown === f.id ? "bg-white/20" : f.id === "review" && groups.review.length ? "bg-[#fdf1dc] text-[#9a5b00]" : "bg-[#eef0ed]"}`}>{groups[f.id].length}</span>
-            </button>
-          ))}
-        </div>
+        {items?.length ? (
+          <dl className="grid grid-cols-2 border-t border-[#eef0ec] @2xl:grid-cols-4">
+            {[
+              { label: "To approve", value: groups.review.length, hint: stats.overdue ? `${stats.overdue} over ${REVIEW_TARGET_HOURS}h` : stats.ready ? `${stats.ready} ready` : "Queue clear", tone: stats.overdue ? "text-[#b42318]" : "text-[#1a201c]" },
+              { label: "Waiting on creator", value: groups.creator.length, hint: stats.stale ? `${stats.stale} for 3+ days` : remindable.length ? `${remindable.length} can be reminded` : groups.creator.length ? "All reminded today" : "None", tone: stats.stale ? "text-[#9a5b00]" : "text-[#1a201c]" },
+              { label: "Blocked handles", value: (items ?? []).filter((i) => i.state !== "approved" && i.removed.blockRelink).length, hint: "Can't be relinked", tone: "text-[#1a201c]" },
+              { label: "Approved · 30 days", value: groups.approved.length, hint: groups.approved[0] ? `Last ${formatRelative(groups.approved[0].waitingSince)}` : "None yet", tone: "text-[#1a201c]" },
+            ].map((tile, index) => (
+              <div key={tile.label} className={`min-w-0 px-3.5 py-2.5 sm:px-4 ${index % 2 ? "border-l border-[#eef0ec]" : ""} ${index >= 2 ? "border-t border-[#eef0ec] @2xl:border-t-0" : ""} ${index === 2 ? "@2xl:border-l" : ""}`}>
+                <dt className="truncate text-[11px] font-medium text-[#7a827c]">{tile.label}</dt>
+                <dd className="mt-0.5 flex min-w-0 items-baseline gap-1.5">
+                  <span className={`text-[18px] font-semibold tabular-nums leading-6 ${tile.tone}`}>{tile.value}</span>
+                  <span className="truncate text-[11px] text-[#8a928c]">{tile.hint}</span>
+                </dd>
+              </div>
+            ))}
+          </dl>
+        ) : null}
       </div>
 
       {notice ? <div className="px-3.5 pt-3 sm:px-4"><Banner tone={notice.tone} onDismiss={() => setNotice(null)}>{notice.text}</Banner></div> : null}
@@ -379,6 +445,18 @@ export default function RelinkQueue({ adminId, onLinked }: { adminId: string; on
       {items === null && !error ? (
         <div className="grid place-items-center py-8"><Spinner className="border-[#1a201c]/20 border-t-[#1a201c]" /></div>
       ) : items === null ? null : visible.length ? (
+        <>
+        {shown === "creator" && groups.creator.length > 1 ? (
+          <div className="flex flex-col gap-2 border-b border-[#eef0ec] bg-[#fafbf9] px-3.5 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:px-4">
+            <p className="text-[11.5px] text-[#616a64]">
+              {remindable.length ? `${remindable.length} of ${groups.creator.length} can be reminded now. Each email has their bio code and a link to the gig's account setup.` : `Everyone here was reminded in the last ${REMINDER_HOURS}h.`}
+            </p>
+            <button type="button" className={btnGhost} onClick={() => void remindAll()} disabled={!remindable.length || !!bulk}>
+              {bulk ? <Spinner className="border-[#1a201c]/20 border-t-[#1a201c]" /> : <Icon d={ICONS.send} />}
+              {bulk ? `Reminding ${bulk.done}/${bulk.total}…` : `Remind ${remindable.length || "all"}`}
+            </button>
+          </div>
+        ) : null}
         <ul className="divide-y divide-[#eef0ec]">
           {visible.map((item, index) => (
             <Divided key={item.applicationId} label={shown === "review" ? (index === 0 && isReady(item) ? "Ready to approve · every check passes" : index === stats.ready ? "Needs a closer look" : null) : null}>
@@ -386,8 +464,22 @@ export default function RelinkQueue({ adminId, onLinked }: { adminId: string; on
             </Divided>
           ))}
         </ul>
+        </>
       ) : (
-        <p className="px-4 py-6 text-center text-[12.5px] text-[#7a827c]">{shown === "review" ? "Nothing to approve. New accounts appear here as soon as creators link them." : shown === "creator" ? "Every creator has linked a new account." : "No replacements approved in the last 30 days."}</p>
+        <div className="flex flex-col items-center gap-2 px-4 py-7 text-center">
+          <span className="flex h-9 w-9 items-center justify-center rounded-full bg-[#eef6ec] text-[#226b40]"><Icon d={ICONS.check} className="h-4 w-4" /></span>
+          <p className="text-[13px] font-semibold text-[#1a201c]">{shown === "review" ? "Nothing to approve" : shown === "creator" ? "No one is waiting" : "No approvals yet"}</p>
+          <p className="max-w-md text-[12px] leading-5 text-[#7a827c]">
+            {shown === "review"
+              ? "New accounts land here as soon as a creator links one, with automated checks against the removed account."
+              : shown === "creator" ? "Every creator with a removed account has linked a replacement." : "Replacements you approve stay here for 30 days."}
+          </p>
+          {shown === "review" && groups.creator.length ? (
+            <button type="button" className={`${btnGhost} mt-1`} onClick={() => setFilter("creator")}>
+              See {groups.creator.length} waiting creator{groups.creator.length === 1 ? "" : "s"}<Icon d={ICONS.chevronRight} className="h-3.5 w-3.5" />
+            </button>
+          ) : null}
+        </div>
       )}
     </section>
   );
