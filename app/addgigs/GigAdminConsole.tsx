@@ -530,6 +530,12 @@ export default function GigAdminConsole({
     apps.forEach((app) => counts.set(String(app.gigId), (counts.get(String(app.gigId)) ?? 0) + 1));
     return counts;
   }, [apps]);
+  // Stable props for the WhatsApp drawer, so live console updates don't re-render it.
+  const whatsappGigs = useMemo(
+    () => gigs.map((g) => ({ id: String(g.id), title: g.title, company: g.company, status: g.status, applicants: applicantsByGig.get(String(g.id)) ?? 0, postedAt: g.createdAt ?? g.postedAt })),
+    [gigs, applicantsByGig],
+  );
+  const closeAppDrawer = useCallback(() => setAppDrawer(null), []);
   const gigStatusCounts = useMemo(() => {
     const counts: Record<GigStatus, number> = { Open: 0, Paused: 0, Closed: 0 };
     gigs.forEach((gig) => {
@@ -3475,10 +3481,7 @@ export default function GigAdminConsole({
               />
             )}
             {appDrawer === "whatsapp" && (
-              <WhatsAppAutoInviteDrawer
-                gigs={gigs.map((g) => ({ id: String(g.id), title: g.title, company: g.company, status: g.status, applicants: applicantsByGig.get(String(g.id)) ?? 0, postedAt: g.createdAt ?? g.postedAt }))}
-                onClose={() => setAppDrawer(null)}
-              />
+              <WhatsAppAutoInviteDrawer gigs={whatsappGigs} onClose={closeAppDrawer} />
             )}
             {appDrawer === "automation" && (
               <AutomationDrawer
