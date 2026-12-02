@@ -17,6 +17,7 @@ import GigWorkPanel, { requestGigWorkStart, type WorkAssignment } from "./GigWor
 import GigBriefAssets from "./GigBriefAssets";
 import DashboardJobsView, { type JobPosting } from "./DashboardJobsView";
 import AccountSetupPanel from "./AccountSetupPanel";
+import WhatsAppGroupInvite from "./WhatsAppGroupInvite";
 import AccountSetupCountdown from "./AccountSetupCountdown";
 import GigSampleReel from "./GigSampleReel";
 import SocialAccountsView from "./SocialAccountsView";
@@ -5939,6 +5940,44 @@ export default function DashboardPage() {
                                 </div>
                               </dl>
                               ) : null}
+
+                              {(() => {
+                                // The hiring team can share its WhatsApp group while the application is still in screening.
+                                const groupLink = String(selectedGigApplication?.proposal?.whatsappLink ?? "").trim();
+                                if (!selectedGigApplication || selectedGigReviewStatus === "Accepted" || selectedGigReviewStatus === "Rejected" || !/^https:\/\/\S+$/i.test(groupLink)) return null;
+                                const applicationId = String(selectedGigApplication.id);
+                                return (
+                                  <WhatsAppGroupInvite
+                                    link={groupLink}
+                                    company={selectedGig.company}
+                                    joined={!!selectedGigApplication.proposal?.groupJoinedConfirmed}
+                                    joinedAt={selectedGigApplication.proposal?.groupJoinedConfirmedAt}
+                                    onConfirmJoined={async () => {
+                                      const response = await fetch("/api/gig-applications", {
+                                        method: "PATCH",
+                                        headers: { "Content-Type": "application/json" },
+                                        body: JSON.stringify({ id: applicationId, updates: { proposal: { groupJoinedConfirmed: true } } }),
+                                      });
+                                      const payload = await response.json().catch(() => null);
+                                      if (!response.ok) throw new Error(payload?.error || "Couldn't save that. Please try again.");
+                                      const confirmedAt = new Date().toISOString();
+                                      setApplications((previous) => {
+                                        const next = previous.map((item) =>
+                                          String(item.id) === applicationId
+                                            ? ({
+                                                ...item,
+                                                ...(payload && typeof payload === "object" && String(payload.id) === applicationId ? payload : {}),
+                                                proposal: { ...item.proposal, ...(payload?.proposal ?? {}), groupJoinedConfirmed: true, groupJoinedConfirmedAt: payload?.proposal?.groupJoinedConfirmedAt ?? confirmedAt },
+                                              } as GigApplication)
+                                            : item
+                                        );
+                                        writeCachedGigApplications(next);
+                                        return next;
+                                      });
+                                    }}
+                                  />
+                                );
+                              })()}
 
                               {needsAccountSetup && selectedGigApplication && !(selectedGigReviewStatus === "Accepted" && accountSetup?.status === "Verified") ? (
                                 <div id={ACCOUNT_SETUP_ANCHOR} tabIndex={-1} className="scroll-mt-24 rounded-2xl outline-none">

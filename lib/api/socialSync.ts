@@ -7,7 +7,7 @@ import { externalPostId, type SyncState } from "@/lib/socialAnalytics";
 import { BEFORE_LINK_NOTE, reelTracking, trackingStart } from "@/lib/reelTracking";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { resolveSyncConfig, type SyncConfig } from "@/lib/api/integrations";
-import { adaptiveSyncInterval, classifySyncError, ProfileNotFoundError, retryDelayMs, SocialSyncError, storedSyncState } from "@/lib/socialSyncSchedule";
+import { adaptiveSyncInterval, classifySyncError, ProfileNotFoundError, retryDelayMs, SocialSyncError, storedSyncState, syncPriority, VIEWER_REFRESH_MS } from "@/lib/socialSyncSchedule";
 import { PROFILE_MISSING_CONFIRM_MS, recordMissingProfile } from "@/lib/accountProfileHealth";
 
 // Official API readers share the same durable queue as Instagram's public profile fallback.
@@ -280,6 +280,7 @@ async function performSyncAccount(sb: Sb, account: Row, configOverride?: SyncCon
     let interactionsGained = 0;
     let viewsGained = 0;
     let viewsMeasured = false;
+    let discoveredReel = false;
     const latestViews = new Map(posts.filter(inWindow).map((post) => [String(post.id), post.views == null ? undefined : Number(post.views)]));
     for (const media of fetched.media) {
       // Older records can carry an API ID or stale alias. A matching permalink wins over that alias.
@@ -338,6 +339,7 @@ async function performSyncAccount(sb: Sb, account: Row, configOverride?: SyncCon
           },
           ["source", "external_id", "views_captured_at", "views_source"],
         );
+        discoveredReel = true;
       }
     }
 
@@ -369,8 +371,9 @@ async function performSyncAccount(sb: Sb, account: Row, configOverride?: SyncCon
 
     const finished = Date.now();
     const values = { sync_status: "ok", last_synced_at: new Date(finished).toISOString(), sync_error: "", sync_error_code: "", sync_failures: 0,
-      // Fresh reels gain views fastest, so accounts with one are checked more often (see adaptiveSyncInterval).
-      next_sync_at: new Date(finished + adaptiveSyncInterval(String(account.platform), newestTrackedPost(posts, fetched.media, inWindow), finished)).toISOString(),
+      // Recently approved reels and a new creator's first reel are checked most often; a reel just discovered here
+      // is now waiting for review (see syncPriority).
+      next_sync_at: new Date(finished + adaptiveSyncInterval(String(account.platform), syncPriority(discoveredReel ? [...posts, { status: "submitted" }] : posts, finished, account.linked_at))).toISOString(),
       sync_provider: fetched.provider ?? "youtube", sync_locked_until: null, sync_lock_token: null,
       ...("profile_health" in account ? { profile_health: { status: "healthy", checkedAt: new Date(finished).toISOString(), missingChecks: 0 } } : {}),
       ...(fetched.externalId ? { external_id: fetched.externalId } : {}) };
@@ -398,19 +401,17 @@ async function performSyncAccount(sb: Sb, account: Row, configOverride?: SyncCon
 }
 
 /** Newest posting time among the account's tracked reels, including any just discovered. */
-function newestTrackedPost(posts: Row[], media: ExternalPost[], inWindow: (post: Row) => boolean) {
-  const times = [
-    ...posts.filter(inWindow).map((post) => Date.parse(String(post.posted_at ?? ""))),
-    ...media.map((item) => Date.parse(String(item.postedAt ?? ""))),
-  ].filter(Number.isFinite);
-  return times.length ? Math.max(...times) : undefined;
-}
-
 /** Determine refresh cadence separately from how frequently clients poll the saved data. */
-export function accountSyncDue(account: Row, now: number, staleMs: number): boolean {
+export function accountSyncDue(account: Row, now: number, staleMs: number, viewerRefreshMs = 0): boolean {
   if (account.status !== "active") return false;
   if ((Date.parse(String(account.sync_locked_until)) || 0) > now) return false;
   const scheduled = Date.parse(String(account.next_sync_at));
+  // The owner is looking: refresh a healthy account checked more than viewerRefreshMs ago, even on a slow tier.
+  // Failing accounts keep their back-off, so a blocked profile is never hammered by page views.
+  if (viewerRefreshMs > 0 && account.sync_status !== "error") {
+    const lastTry = Math.max(Date.parse(String(account.last_sync_attempt_at)) || 0, Date.parse(String(account.last_synced_at)) || 0);
+    if (now - lastTry >= viewerRefreshMs) return true;
+  }
   if (Number.isFinite(scheduled)) return now >= scheduled;
   const last = account.last_synced_at ? Date.parse(String(account.last_synced_at)) : 0;
   if (!last || !Number.isFinite(last)) return true;
@@ -420,11 +421,11 @@ export function accountSyncDue(account: Row, now: number, staleMs: number): bool
 }
 
 /** Syncs accounts whose data is older than `staleMs`, a few at a time, within an overall time budget. */
-export async function syncStale(sb: Sb, accounts: Row[], staleMs: number, budgetMs: number, concurrency = 2) {
+export async function syncStale(sb: Sb, accounts: Row[], staleMs: number, budgetMs: number, concurrency = 2, options: { viewer?: boolean } = {}) {
   const config = await resolveSyncConfig();
   const now = Date.now();
   const due = accounts.filter((a) => {
-    return providerFor(String(a.platform))?.configured(config) && accountSyncDue(a, now, staleMs);
+    return providerFor(String(a.platform))?.configured(config) && accountSyncDue(a, now, staleMs, options.viewer ? VIEWER_REFRESH_MS : 0);
   }).sort((a, b) => (Date.parse(String(a.next_sync_at ?? a.last_sync_attempt_at ?? a.last_synced_at)) || 0) - (Date.parse(String(b.next_sync_at ?? b.last_sync_attempt_at ?? b.last_synced_at)) || 0));
   const deadline = now + budgetMs;
   let synced = 0;
