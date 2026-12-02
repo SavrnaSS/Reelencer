@@ -620,6 +620,8 @@ function WhatsAppAutoInviteDrawer({ gigs, onClose }: { gigs: GigOption[]; onClos
 
   const nothingSetUp = !!data && data.configs.length === 0;
 
+  // Strict containment: nothing in the drawer makes the browser re-lay-out the admin page behind it (thousands of
+  // application rows). It stays inside the admin page so it keeps the page's form styling.
   return (
     <div
       role="dialog"
@@ -628,7 +630,7 @@ function WhatsAppAutoInviteDrawer({ gigs, onClose }: { gigs: GigOption[]; onClos
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
-      className="admin-drawer-backdrop fixed inset-0 z-[60] flex items-end justify-center bg-[#0f1411]/40 sm:items-stretch sm:justify-end"
+      className="admin-drawer-backdrop fixed inset-0 z-[60] flex [contain:strict] items-end justify-center bg-[#0f1411]/40 sm:items-stretch sm:justify-end"
     >
       <div className="admin-drawer-panel flex max-h-[92dvh] w-full flex-col overflow-hidden rounded-t-[18px] bg-[#fff] shadow-[0_24px_64px_-16px_rgba(15,20,17,0.4)] sm:h-full sm:max-h-none sm:max-w-[600px] sm:rounded-none">
         <div className="flex justify-center pt-2 sm:hidden" aria-hidden="true">
@@ -708,7 +710,7 @@ function WhatsAppAutoInviteDrawer({ gigs, onClose }: { gigs: GigOption[]; onClos
                 <Icon d={ICONS.search} className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#8a928c]" />
                 <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder="Search gigs or brands" className={`${fieldClass} h-9 border-[#d9ddd8] pl-8`} />
               </label>
-              <select value={filter} onChange={(e) => setFilter(e.target.value as typeof filter)} aria-label="Filter gigs" className={`${fieldClass} h-9 w-auto border-[#d9ddd8]`}>
+              <select value={filter} onChange={(e) => setFilter(e.target.value as typeof filter)} aria-label="Filter gigs" className={`${fieldClass.replace("w-full", "w-[6.5rem] shrink-0")} h-9 border-[#d9ddd8]`}>
                 <option value="all">All</option>
                 <option value="live">Live</option>
                 <option value="off">Not set</option>
