@@ -10,6 +10,7 @@ import { useAdminCachedResource } from "@/lib/useAdminCachedResource";
 import { isCurrentAdminCacheIdentity } from "@/lib/adminCacheIdentity";
 import { useVisibleRefresh } from "@/lib/useVisibleRefresh";
 import PlatformGlyph from "../dashboard/PlatformGlyph";
+import { WEEK_MS, matchesQuery, type QueueCounts, type QueueStage } from "./accountQueueTypes";
 import { Banner, ConfirmDialog, CopyButton, ICONS, Icon, Spinner, StatusChip, btnGhost, btnPrimary, cardClass, fieldClass, formatDateTime, formatRelative, type Tone } from "./adminUi";
 
 // Admin: replacement accounts. After the team permanently removes a creator's gig account, the creator stays approved
@@ -294,11 +295,17 @@ function Row({ item, now, expanded, onToggle, onDone, onNotice }: {
   );
 }
 
-export default function RelinkQueue({ adminId, onLinked, alwaysShow = false, onCounts }: {
+export default function RelinkQueue({ adminId, onLinked, alwaysShow = false, onCounts, stage, query = "", embedded = false }: {
   adminId: string; onLinked?: () => void;
   /** On its own page the queue stays visible (with an empty state) even with nothing in it. */
   alwaysShow?: boolean;
-  onCounts?: (counts: { review: number; creator: number; done: number; overdue: number; loaded: boolean }) => void;
+  onCounts?: (counts: QueueCounts) => void;
+  /** Controlled by the page: which stage to list. */
+  stage?: QueueStage;
+  /** Page search: creator, handle, gig. */
+  query?: string;
+  /** Inside the Account requests page: no tabs or tiles of its own, and nothing rendered when no row matches. */
+  embedded?: boolean;
 }) {
   const [notice, setNotice] = useState<{ tone: "success" | "danger"; text: string } | null>(null);
   // null: follow the work (the first tab with items); a click pins the tab.
@@ -361,12 +368,25 @@ export default function RelinkQueue({ adminId, onLinked, alwaysShow = false, onC
     stale: groups.creator.filter((i) => hoursSince(i.waitingSince, now) >= 72).length,
   }), [groups, now]);
 
-  useEffect(() => {
-    onCounts?.({ review: groups.review.length, creator: groups.creator.length, done: groups.approved.length, overdue: stats.overdue, loaded: items !== null });
-  }, [groups, stats.overdue, items, onCounts]);
   const remindable = useMemo(() => groups.creator.filter((i) => canRemind(i, now)), [groups, now]);
   // Land on the first tab with work in it, so an empty "To approve" never hides creators who need a nudge.
-  const shown: Filter = filter ?? (groups.review.length ? "review" : groups.creator.length ? "creator" : groups.approved.length ? "approved" : "review");
+  const shown: Filter = stage ? (stage === "done" ? "approved" : stage) : filter ?? (groups.review.length ? "review" : groups.creator.length ? "creator" : groups.approved.length ? "approved" : "review");
+  const matching = useMemo(
+    () => groups[shown].filter((i) => matchesQuery(query, [i.account?.handle, i.removed.handle, ...i.removedHandles, i.workerName, i.workerCode, i.gigTitle, i.company, i.platform])),
+    [groups, shown, query],
+  );
+  useEffect(() => {
+    onCounts?.({
+      review: groups.review.length,
+      creator: groups.creator.length,
+      doneWeek: groups.approved.filter((i) => now - Date.parse(i.waitingSince) < WEEK_MS).length,
+      overdue: stats.overdue,
+      oldestHours: groups.review.reduce((max, i) => Math.max(max, hoursSince(i.waitingSince, now)), 0),
+      remindable: remindable.length,
+      matches: matching.length,
+      loaded: items !== null,
+    });
+  }, [groups, stats.overdue, items, onCounts, remindable.length, matching.length, now]);
   const remindAll = async () => {
     const targets = remindable;
     if (!targets.length || bulk) return;
@@ -391,7 +411,8 @@ export default function RelinkQueue({ adminId, onLinked, alwaysShow = false, onC
     setNow(Date.now());
   };
   if (items && !items.length && !error && !alwaysShow) return null;
-  const visible = groups[shown];
+  if (embedded && !error && !notice && (items === null || !matching.length)) return null;
+  const visible = matching;
   const done = (linked?: boolean) => {
     void refresh({ force: true });
     setNow(Date.now());
@@ -409,7 +430,11 @@ export default function RelinkQueue({ adminId, onLinked, alwaysShow = false, onC
             <div className="min-w-0">
               <h2 id="relink-queue-title" className="text-[15px] font-semibold text-[#1a201c]">Replacement accounts</h2>
               <p className="mt-0.5 text-[12.5px] leading-5 text-[#616a64]">
-                {groups.review.length
+                {embedded
+                  ? shown === "review"
+                    ? `${visible.length} new account${visible.length === 1 ? "" : "s"} to approve${stats.ready ? ` · ${stats.ready} ready` : ""}${stats.overdue ? ` · ${stats.overdue} over ${REVIEW_TARGET_HOURS}h` : ""}`
+                    : shown === "creator" ? `${visible.length} creator${visible.length === 1 ? " hasn't" : "s haven't"} linked a replacement yet` : `${visible.length} approved in the last 30 days`
+                  : groups.review.length
                   ? `${groups.review.length} new account${groups.review.length === 1 ? "" : "s"} to approve${stats.ready ? `, ${stats.ready} ready` : ""}.`
                   : groups.creator.length
                     ? `Nothing to approve. ${groups.creator.length} creator${groups.creator.length === 1 ? " hasn't" : "s haven't"} linked a replacement yet.`
@@ -417,7 +442,7 @@ export default function RelinkQueue({ adminId, onLinked, alwaysShow = false, onC
               </p>
             </div>
           </div>
-          <div role="tablist" aria-label="Replacement accounts" className="dashboard-chip-scroller -mx-3.5 flex gap-1 overflow-x-auto px-3.5 sm:-mx-4 sm:px-4 @3xl:mx-0 @3xl:px-0">
+          <div role="tablist" aria-label="Replacement accounts" hidden={embedded} className="dashboard-chip-scroller -mx-3.5 flex gap-1 overflow-x-auto px-3.5 sm:-mx-4 sm:px-4 @3xl:mx-0 @3xl:px-0">
             {([{ id: "review", label: "To approve" }, { id: "creator", label: "Waiting on creator" }, { id: "approved", label: "Approved" }] as const).map((f) => (
               <button key={f.id} type="button" role="tab" onClick={() => setFilter(f.id)} aria-selected={shown === f.id}
                 className={`inline-flex h-8 shrink-0 items-center gap-1.5 rounded-[9px] px-2.5 text-[12.5px] font-semibold transition ${shown === f.id ? "bg-[#1f2b24] text-white" : "text-[#4b544e] hover:bg-[#f1f3f0]"}`}>
@@ -427,7 +452,7 @@ export default function RelinkQueue({ adminId, onLinked, alwaysShow = false, onC
             ))}
           </div>
         </div>
-        {items?.length ? (
+        {items?.length && !embedded ? (
           <dl className="grid grid-cols-2 border-t border-[#eef0ec] @2xl:grid-cols-4">
             {[
               { label: "To approve", value: groups.review.length, hint: stats.overdue ? `${stats.overdue} over ${REVIEW_TARGET_HOURS}h` : stats.ready ? `${stats.ready} ready` : "Queue clear", tone: stats.overdue ? "text-[#b42318]" : "text-[#1a201c]" },

@@ -8,6 +8,7 @@ import { useAdminCachedResource } from "@/lib/useAdminCachedResource";
 import { isCurrentAdminCacheIdentity } from "@/lib/adminCacheIdentity";
 import { useVisibleRefresh } from "@/lib/useVisibleRefresh";
 import PlatformGlyph from "../dashboard/PlatformGlyph";
+import { WEEK_MS, matchesQuery, type QueueCounts, type QueueStage } from "./accountQueueTypes";
 import { Banner, ConfirmDialog, CopyButton, ICONS, Icon, Spinner, StatusChip, btnDanger, btnGhost, btnPrimary, cardClass, fieldClass, formatDateTime, formatRelative, type Tone } from "./adminUi";
 
 // Admin: verification queue for additional accounts creators asked to link. Requests with proven ownership and no
@@ -292,13 +293,17 @@ function RequestRow({
   );
 }
 
-export type QueueCounts = { review: number; creator: number; done: number; overdue: number; loaded: boolean };
-
-export default function AccountRequestsQueue({ adminId, onLinked, alwaysShow = false, onCounts }: {
+export default function AccountRequestsQueue({ adminId, onLinked, alwaysShow = false, onCounts, stage, query = "", embedded = false }: {
   adminId: string; onLinked?: () => void;
   /** On its own page the queue stays visible (with an empty state) even with no requests at all. */
   alwaysShow?: boolean;
   onCounts?: (counts: QueueCounts) => void;
+  /** Controlled by the page: which stage to list. */
+  stage?: QueueStage;
+  /** Page search: creator, handle, gig. */
+  query?: string;
+  /** Inside the Account requests page: no tabs of its own, and nothing rendered when no row matches. */
+  embedded?: boolean;
 }) {
   const [notice, setNotice] = useState<{ tone: "success" | "danger"; text: string } | null>(null);
   // null: follow the work (the first tab with items); a click pins the tab.
@@ -370,16 +375,29 @@ export default function AccountRequestsQueue({ adminId, onLinked, alwaysShow = f
     };
   }, [groups, now]);
 
+  // An empty review tab with creators to wait on opens on them; "Decided" only opens when clicked.
+  const shown: Filter = stage ? (stage === "done" ? "decided" : stage) : filter ?? (!groups.review.length && groups.creator.length ? "creator" : "review");
+  const visible = useMemo(
+    () => groups[shown].filter((r) => matchesQuery(query, [r.handle, r.workerName, r.workerCode, r.gigTitle, r.company, r.sourceHandle, r.platform, r.email])),
+    [groups, shown, query],
+  );
   useEffect(() => {
-    onCounts?.({ review: groups.review.length, creator: groups.creator.length, done: groups.decided.length, overdue: stats.overdue, loaded: requests !== null });
-  }, [groups, stats.overdue, requests, onCounts]);
+    onCounts?.({
+      review: groups.review.length,
+      creator: groups.creator.length,
+      doneWeek: groups.decided.filter((r) => r.reviewedAt && now - Date.parse(r.reviewedAt) < WEEK_MS).length,
+      overdue: stats.overdue,
+      oldestHours: stats.oldest,
+      remindable: 0,
+      matches: visible.length,
+      loaded: requests !== null,
+    });
+  }, [groups, stats, requests, onCounts, visible.length, now]);
 
   if (unavailable) return <Banner tone="danger">Account requests need the latest database migration. Run npm run db:migrate, then refresh.</Banner>;
   if (requests && !requests.length && !error && !alwaysShow) return null;
-
-  // An empty review tab with creators to wait on opens on them; "Decided" only opens when clicked.
-  const shown: Filter = filter ?? (!groups.review.length && groups.creator.length ? "creator" : "review");
-  const visible = groups[shown];
+  // On the page, an empty stage folds into the page's own empty state.
+  if (embedded && !error && !notice && (requests === null || !visible.length)) return null;
   const replace = (next: AdminAccountRequest) => {
     // Confirmed decisions cancel older reads, so an in-flight poll cannot restore the previous status.
     update(previous => ({ requests: (previous?.requests ?? requests ?? []).map(r => r.id === next.id ? next : r), unavailable: false }));
@@ -396,16 +414,20 @@ export default function AccountRequestsQueue({ adminId, onLinked, alwaysShow = f
           </span>
           <div className="min-w-0">
           <h2 id="account-requests-title" className="text-[15px] font-semibold text-[#1a201c]">
-            Additional account requests
+            {embedded ? "Additional accounts" : "Additional account requests"}
           </h2>
           <p className="mt-0.5 text-[12.5px] text-[#616a64]">
-            {groups.review.length
-              ? `${groups.review.length} to review · ${stats.ready} ready to approve${stats.overdue ? ` · ${stats.overdue} over ${REVIEW_TARGET_HOURS}h` : ""} · oldest ${waitLabel(stats.oldest)}`
-              : "Queue is clear. New requests appear here within seconds."}
+            {embedded
+              ? shown === "review"
+                ? `${visible.length} to review${stats.ready ? ` · ${stats.ready} ready to approve` : ""}${stats.overdue ? ` · ${stats.overdue} over ${REVIEW_TARGET_HOURS}h` : ""}`
+                : shown === "creator" ? `${visible.length} waiting on the creator to make the change asked` : `${visible.length} recent decision${visible.length === 1 ? "" : "s"}`
+              : groups.review.length
+                ? `${groups.review.length} to review · ${stats.ready} ready to approve${stats.overdue ? ` · ${stats.overdue} over ${REVIEW_TARGET_HOURS}h` : ""} · oldest ${waitLabel(stats.oldest)}`
+                : "Queue is clear. New requests appear here within seconds."}
           </p>
           </div>
         </div>
-        <div role="tablist" aria-label="Additional account requests" className="dashboard-chip-scroller -mx-3.5 flex gap-1 overflow-x-auto px-3.5 sm:-mx-4 sm:px-4 @3xl:mx-0 @3xl:px-0">
+        <div role="tablist" aria-label="Additional account requests" hidden={embedded} className="dashboard-chip-scroller -mx-3.5 flex gap-1 overflow-x-auto px-3.5 sm:-mx-4 sm:px-4 @3xl:mx-0 @3xl:px-0">
           {(
             [
               { id: "review", label: "To review" },
