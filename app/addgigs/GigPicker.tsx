@@ -147,9 +147,9 @@ export default function GigPicker({
         } ${open ? "ring-2 ring-[#1f2b24]/15" : ""}`}
       >
         <Icon d={ICONS.briefcase} className={`h-4 w-4 shrink-0 ${selected ? "text-[#1f9d55]" : "text-[#8a928c]"}`} />
-        <span className="hidden shrink-0 text-[12px] font-medium text-[#8a928c] @[30rem]:inline">Gig</span>
+        <span className="hidden shrink-0 text-[12px] font-medium text-[#8a928c] @[52rem]:inline">Gig</span>
         <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-[#1a201c]">{selected ? selected.title : "All gigs"}</span>
-        <span className={`shrink-0 rounded-[999px] px-1.5 text-[11px] font-semibold leading-[18px] tabular-nums ${selected ? "bg-[#e7f8ed] text-[#1f6b3c]" : "bg-[#f1f3f0] text-[#616a64]"}`}>
+        <span className={`hidden shrink-0 rounded-[999px] px-1.5 @[34rem]:inline text-[11px] font-semibold leading-[18px] tabular-nums ${selected ? "bg-[#e7f8ed] text-[#1f6b3c]" : "bg-[#f1f3f0] text-[#616a64]"}`}>
           {(selected ? selected.applicants ?? 0 : total).toLocaleString()}
         </span>
         <Icon d={ICONS.chevronDown} className={`h-3.5 w-3.5 shrink-0 text-[#8a928c] transition-transform duration-150 group-hover:text-[#3b443e] ${open ? "rotate-180" : ""}`} />

@@ -3173,12 +3173,12 @@ function GigAdminConsole({
             <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between lg:gap-6">
               <div className="min-w-0 lg:shrink-0">
                 <h1 className="text-[20px] font-semibold tracking-[-0.01em] text-[#1a201c] sm:text-[22px]">Applications</h1>
-                <p className="mt-0.5 max-w-[70ch] text-[13px] text-[#616a64] lg:max-w-[42ch] xl:max-w-[70ch]">
+                <p className="mt-0.5 max-w-[70ch] text-[13px] text-[#616a64] lg:max-w-[40ch]">
                   Review applications from current workers, send updates in bulk and automate follow-ups.
                 </p>
               </div>
               {/* One row that never wraps: it adapts to its own width (container query), not the screen's. */}
-              <div className="@container min-w-0 lg:max-w-[720px] lg:flex-1">
+              <div className="@container min-w-0 lg:max-w-[820px] lg:flex-1">
                 <div className="flex items-center gap-2">
                   <GigPicker
                     gigs={whatsappGigs}
@@ -3228,10 +3228,10 @@ function GigAdminConsole({
                         aria-label={tool.badge ? `${tool.label} (${tool.badge} live)` : tool.label}
                         aria-pressed={appDrawer === tool.key}
                         title={tool.hint}
-                        className={`group/tool relative inline-flex touch-manipulation items-center justify-center gap-2 px-2 text-[13px] font-semibold text-[#1a201c] transition-colors focus-visible:z-[1] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#1f2b24]/30 active:bg-[#eef0ec] @[38rem]:pl-2 @[38rem]:pr-3 ${appDrawer === tool.key ? "bg-[#f1f3f0]" : "hover:bg-[#f7f8f6]"}`}
+                        className={`group/tool relative inline-flex touch-manipulation items-center justify-center gap-2 px-2 text-[13px] font-semibold text-[#1a201c] transition-colors focus-visible:z-[1] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#1f2b24]/30 active:bg-[#eef0ec] @[46rem]:pl-2 @[46rem]:pr-3 ${appDrawer === tool.key ? "bg-[#f1f3f0]" : "hover:bg-[#f7f8f6]"}`}
                       >
                         <span className={`grid size-6 place-items-center rounded-[7px] transition-transform group-hover/tool:scale-105 ${tool.tile}`}>{tool.icon}</span>
-                        <span className="hidden whitespace-nowrap @[38rem]:inline">{tool.label}</span>
+                        <span className="hidden whitespace-nowrap @[46rem]:inline">{tool.label}</span>
                         {tool.badge ? (
                           <span className="inline-flex min-w-[18px] items-center justify-center gap-1 rounded-[999px] bg-[#ebf5ee] px-1.5 text-[11px] font-semibold leading-[18px] text-[#226b40]">
                             <span className="h-1.5 w-1.5 rounded-full bg-[#2e7d4f] motion-safe:animate-pulse" aria-hidden="true" />
