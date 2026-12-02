@@ -178,3 +178,16 @@ export async function remindRelink(actor: { userId: string }, applicationId: str
       });
   return { remindedAt, mailStatus };
 }
+
+/** Cheap count for the admin badge: replacement accounts a creator linked that wait on the team (one query). */
+export async function relinkReviewCount(): Promise<number> {
+  const sb = supabaseAdmin();
+  const { data, error } = await sb.from("gig_applications").select("status,worker_name").eq("status", "Accepted").ilike("worker_name", "%removedAccounts%").limit(1000);
+  if (error) return 0;
+  return ((data ?? []) as DbRecord[]).filter((row) => {
+    const proposal = decodeWorkerName(row.worker_name).proposal ?? {};
+    if (!needsRelink({ status: row.status, proposal })) return false;
+    const setup = readStoredAccountSetup(proposal.accountSetup);
+    return !!setup && setup.status !== "ChangesRequested";
+  }).length;
+}

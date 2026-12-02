@@ -20,6 +20,7 @@ import {
   type ApplicationQueueSort,
 } from "@/lib/adminApplicationQueue";
 import LinkedAccountsPanel from "./LinkedAccountsPanel";
+import AccountRequestsPanel from "./AccountRequestsPanel";
 import GigPicker from "./GigPicker";
 import KycReviewPanel, { type KycRow } from "./KycReviewPanel";
 import CredentialSubmissionsPanel, { type Assignment } from "./CredentialSubmissionsPanel";
@@ -531,9 +532,9 @@ function GigAdminConsole({
   const [lastSaved, setLastSaved] = useState<{ kind: "created" | "updated"; id: string; title: string } | null>(null);
   const [spotlightCollapsed, setSpotlightCollapsed] = useState(false);
   // The sidebar only needs counts; account data loads inside its own panel.
-  const [linkedSummary, setLinkedSummary] = useState<{ due: number; reelsToReview: number; accountRequests: number } | null>(null);
+  const [linkedSummary, setLinkedSummary] = useState<{ due: number; reelsToReview: number; accountRequests: number; relinksToReview: number } | null>(null);
   const tabCounts = useMemo<Partial<Record<GigAdminView, number>>>(() => ({
-    ...(linkedSummary ? { "linked-accounts": linkedSummary.due + linkedSummary.reelsToReview + linkedSummary.accountRequests } : {}),
+    ...(linkedSummary ? { "linked-accounts": linkedSummary.due + linkedSummary.reelsToReview, "account-requests": linkedSummary.accountRequests + linkedSummary.relinksToReview } : {}),
     ...(loadedResources.gigs ? { "gig-listings": gigs.length } : {}),
     ...(loadedResources.applications ? { applications: apps.filter(app => app.status === "Applied" || app.status === "Pending").length } : {}),
     ...(loadedResources.kyc ? { "kyc-review": kycRows.filter(row => String(row.status ?? "").toLowerCase() === "pending").length } : {}),
@@ -809,7 +810,7 @@ function GigAdminConsole({
       const payload = await res.json();
       if (signal.aborted) return;
       const count = (value: unknown) => Number.isFinite(Number(value)) ? Math.max(0, Number(value)) : 0;
-      setLinkedSummary({ due: count(payload?.due), reelsToReview: count(payload?.reelsToReview), accountRequests: count(payload?.accountRequests) });
+      setLinkedSummary({ due: count(payload?.due), reelsToReview: count(payload?.reelsToReview), accountRequests: count(payload?.accountRequests), relinksToReview: count(payload?.relinksToReview) });
     } catch { /* Keep the previous badge count on transient errors. */ }
   }, { afterCurrent }), [reads]);
 
@@ -854,7 +855,8 @@ function GigAdminConsole({
       void loadApps({ announce: !kinds?.has("worker_moderation"), afterCurrent: true });
     }
     if (!kinds || kinds.has("gig_assignments") || kinds.has("gig_account_credentials")) void loadAssignments({ afterCurrent: true });
-    if (!kinds || kinds.has("social_account_requests")) void loadLinkedSummary({ afterCurrent: true });
+    // Replacement accounts live on applications, so their badge follows application changes too.
+    if (!kinds || kinds.has("social_account_requests") || kinds.has("gig_applications")) void loadLinkedSummary({ afterCurrent: true });
     window.dispatchEvent(new CustomEvent<AdminLiveKind[] | null>("admin-live", { detail: kinds ? [...kinds] : null }));
   };
 
@@ -3614,6 +3616,8 @@ function GigAdminConsole({
         )}
 
         {view === "linked-accounts" && adminId && <LinkedAccountsPanel key={adminId} adminId={adminId} isDesktop={isDesktop} />}
+
+        {view === "account-requests" && adminId && <AccountRequestsPanel key={adminId} adminId={adminId} />}
 
         {view === "credential-submissions" && (
           <CredentialSubmissionsPanel

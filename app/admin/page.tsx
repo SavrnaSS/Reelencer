@@ -477,6 +477,13 @@ function Icon({ name, className }: { name: string; className?: string }) {
           <path d="m10 13 4-4M8.5 15.5l-1 1a4 4 0 0 1-5.7-5.6l4-4a4 4 0 0 1 5.7 0m1 1 1-1a4 4 0 0 1 5.7 5.6l-4 4a4 4 0 0 1-5.7 0" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       );
+    case "userPlus":
+      return (
+        <svg className={c} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+          <circle cx="9.5" cy="8" r="3.5" stroke="currentColor" strokeWidth="1.8" />
+          <path d="M3.5 19.5c.8-3.2 3.1-5 6-5s5.2 1.8 6 5M18.5 8v6M15.5 11h6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+        </svg>
+      );
     case "lock":
       return (
         <svg className={c} viewBox="0 0 24 24" fill="none" aria-hidden="true">

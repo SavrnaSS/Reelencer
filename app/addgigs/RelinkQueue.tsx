@@ -294,7 +294,12 @@ function Row({ item, now, expanded, onToggle, onDone, onNotice }: {
   );
 }
 
-export default function RelinkQueue({ adminId, onLinked }: { adminId: string; onLinked?: () => void }) {
+export default function RelinkQueue({ adminId, onLinked, alwaysShow = false, onCounts }: {
+  adminId: string; onLinked?: () => void;
+  /** On its own page the queue stays visible (with an empty state) even with nothing in it. */
+  alwaysShow?: boolean;
+  onCounts?: (counts: { review: number; creator: number; done: number; overdue: number; loaded: boolean }) => void;
+}) {
   const [notice, setNotice] = useState<{ tone: "success" | "danger"; text: string } | null>(null);
   // null: follow the work (the first tab with items); a click pins the tab.
   const [filter, setFilter] = useState<Filter | null>(null);
@@ -356,6 +361,9 @@ export default function RelinkQueue({ adminId, onLinked }: { adminId: string; on
     stale: groups.creator.filter((i) => hoursSince(i.waitingSince, now) >= 72).length,
   }), [groups, now]);
 
+  useEffect(() => {
+    onCounts?.({ review: groups.review.length, creator: groups.creator.length, done: groups.approved.length, overdue: stats.overdue, loaded: items !== null });
+  }, [groups, stats.overdue, items, onCounts]);
   const remindable = useMemo(() => groups.creator.filter((i) => canRemind(i, now)), [groups, now]);
   // Land on the first tab with work in it, so an empty "To approve" never hides creators who need a nudge.
   const shown: Filter = filter ?? (groups.review.length ? "review" : groups.creator.length ? "creator" : groups.approved.length ? "approved" : "review");
@@ -382,7 +390,7 @@ export default function RelinkQueue({ adminId, onLinked }: { adminId: string; on
     void refresh({ force: true });
     setNow(Date.now());
   };
-  if (items && !items.length && !error) return null;
+  if (items && !items.length && !error && !alwaysShow) return null;
   const visible = groups[shown];
   const done = (linked?: boolean) => {
     void refresh({ force: true });

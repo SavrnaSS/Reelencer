@@ -10,6 +10,7 @@ import { storedSyncState } from "@/lib/socialSyncSchedule";
 import { resolveSyncConfig, type SyncConfig } from "@/lib/api/integrations";
 import { linkSocialAccount } from "@/lib/api/socialLink";
 import { openRequestCount } from "@/lib/api/accountRequests";
+import { relinkReviewCount } from "@/lib/api/accountRelink";
 import { fetchInstagramReel, type ProfilePost } from "@/lib/api/instagramProfile";
 import { canonicalInstagramReelUrl, externalPostId, STALE_AFTER_DAYS, SYNC_COOLDOWN_MINUTES, SYNC_STALE_HOURS, type LinkedSocialAccount, type SyncState, type SocialAccountStatus, type SocialPost, type SocialPostStatus, type SocialSnapshot } from "@/lib/socialAnalytics";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
@@ -757,7 +758,8 @@ export async function accountsSummary() {
   const fresh = new Set((recent.data ?? []).map((r) => String(r.account_id)));
   const due = (active.data ?? []).filter((a) => !fresh.has(String(a.id))).length;
   const reelsToReview = reels.error ? 0 : (reels.count ?? 0);
-  return { due, reelsToReview, accountRequests: await openRequestCount() };
+  const [accountRequests, relinksToReview] = await Promise.all([openRequestCount(), relinkReviewCount()]);
+  return { due, reelsToReview, accountRequests, relinksToReview };
 }
 
 /** "Sync now": creators for their own accounts (with a cooldown), admins for any. Returns the refreshed account. */

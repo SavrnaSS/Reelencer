@@ -2,7 +2,9 @@
 
 import { shortPlan } from "@/lib/payoutPlans";
 import { apiFetch as fetch } from "@/lib/api/client";
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { adminSectionHref } from "@/lib/adminNavigation";
 import { useVisibleRefresh } from "@/lib/useVisibleRefresh";
 import { useAdminCachedResource } from "@/lib/useAdminCachedResource";
 import { adminSessionCache } from "@/lib/adminSessionCache";
@@ -42,8 +44,6 @@ import { countedReels, trackingStartInput } from "@/lib/reelTracking";
 import { summarizeAccountEarnings } from "@/lib/creatorEarnings";
 
 const rupees = (amount: number) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 }).format(amount);
-import AccountRequestsQueue from "./AccountRequestsQueue";
-import RelinkQueue from "./RelinkQueue";
 import { RemoveAccountDialog, RemovedAccountsDialog, type RemovalResult } from "./LinkedAccountRemoval";
 import PlatformGlyph from "../dashboard/PlatformGlyph";
 import { Banner, ConfirmDialog, EmptyState, ICONS, Icon, SectionLabel, Spinner, StatusChip, btnGhost, btnIcon, btnPrimary, cardClass, fieldClass, formatDate, formatDateTime } from "./adminUi";
@@ -945,20 +945,12 @@ export default function LinkedAccountsPanel({ isDesktop, adminId }: { isDesktop:
           Removed @{removedNotice.handle} permanently: {removedNotice.reels} reel{removedNotice.reels === 1 ? "" : "s"} and {removedNotice.checkIns} check-in{removedNotice.checkIns === 1 ? "" : "s"} deleted.
           {" "}₹{Number(removedNotice.creditedINR).toLocaleString("en-IN")} in wallet credits and {removedNotice.claims} claim{removedNotice.claims === 1 ? "" : "s"} kept.
           {removedNotice.blockRelink ? " The handle is blocked from being linked again." : ""}
-          {removedNotice.relinkOpened ? " The creator can link a new account from the gig page; approve it in the application's account review." : ""}
+          {removedNotice.relinkOpened ? " The creator can link a new account from the gig page; it shows up in Account requests for approval." : ""}
           {removedNotice.email?.sent ? ` The creator was emailed at ${removedNotice.email.recipient} with the reason and next steps.` : removedNotice.email ? ` No email went to the creator: ${removedNotice.email.reason ?? "it couldn't be sent."}` : ""}
         </Banner>
       ) : null}
 
-      <AccountRequestsQueue adminId={adminId} onLinked={() => {
-        invalidateCollectionSync();
-        void refreshSaved({ force: true, afterCurrent: true });
-      }} />
-
-      <RelinkQueue adminId={adminId} onLinked={() => {
-        invalidateCollectionSync();
-        void refreshSaved({ force: true, afterCurrent: true });
-      }} />
+      <AccountRequestsLink />
 
       <AutoSyncCard adminId={adminId} onChanged={() => {
         invalidateCollectionSync();
@@ -1056,5 +1048,31 @@ export default function LinkedAccountsPanel({ isDesktop, adminId }: { isDesktop:
         </div>
       ) : null}
     </section>
+  );
+}
+
+/** The request queues have their own page under Operations; this points there while any of them needs a decision. */
+function AccountRequestsLink() {
+  const [count, setCount] = useState<number | null>(null);
+  useEffect(() => {
+    const controller = new AbortController();
+    const load = () => fetch("/api/social-accounts?scope=summary", { signal: controller.signal })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((payload) => { if (payload) setCount(Math.max(0, Number(payload.accountRequests) || 0) + Math.max(0, Number(payload.relinksToReview) || 0)); })
+      .catch(() => undefined);
+    void load();
+    window.addEventListener("admin-linked-accounts-refresh", load);
+    return () => { controller.abort(); window.removeEventListener("admin-linked-accounts-refresh", load); };
+  }, []);
+  if (!count) return null;
+  return (
+    <Link href={adminSectionHref("account-requests")} className={`${cardClass} group flex items-center gap-3 p-3 transition hover:bg-[#fafbf9] sm:p-3.5`}>
+      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] bg-[#fdf1dc] text-[#9a5b00]"><Icon d={ICONS.user} className="h-4 w-4" /></span>
+      <span className="min-w-0 flex-1">
+        <span className="block text-[13.5px] font-semibold text-[#1a201c]">{count} account request{count === 1 ? "" : "s"} to review</span>
+        <span className="block truncate text-[12px] text-[#7a827c]">Additional and replacement accounts are reviewed in Operations → Account requests.</span>
+      </span>
+      <span className="inline-flex shrink-0 items-center gap-1 text-[12.5px] font-semibold text-[#2b5d4a]">Open<Icon d={ICONS.chevronRight} className="h-3.5 w-3.5 transition group-hover:translate-x-0.5" /></span>
+    </Link>
   );
 }

@@ -11,7 +11,7 @@ import {
 } from "../../lib/adminNavigation";
 
 const gigViews: GigAdminView[] = [
-  "create-new-gig", "gig-listings", "applications", "kyc-review", "credential-submissions", "linked-accounts",
+  "create-new-gig", "gig-listings", "applications", "kyc-review", "credential-submissions", "linked-accounts", "account-requests",
 ];
 
 test("every admin destination has a unique URL and all gig pages belong to Operations", () => {
