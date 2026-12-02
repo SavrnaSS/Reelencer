@@ -309,7 +309,9 @@ export type ApplicationUpdates = {
   workerEmail?: string;
   workerUserId?: string;
   proposal?: ProposalPayload;
-  notificationMode?: "whatsapp_invite" | "workflow_update" | string;
+  notificationMode?: "whatsapp_invite" | "auto_whatsapp_invite" | "workflow_update" | string;
+  /** Optional hiring-team line for the automatic invite email. */
+  notificationNote?: string;
 };
 
 /**
@@ -388,7 +390,35 @@ export async function applyApplicationUpdate(actor: ApplicationActor, id: string
   let mailStatus: MailStatus | null = null;
   try {
     const { to, context } = await resolveNotificationContext(sb, data);
-    if (explicitNotificationMode === "whatsapp_invite") {
+    if (explicitNotificationMode === "auto_whatsapp_invite") {
+      // Sent automatically shortly after the creator applies, while the application is still in screening.
+      const note = String(updates.notificationNote ?? "").trim();
+      mailStatus = await sendLifecycleNotification(to, context, {
+        eyebrow: "WhatsApp Group Invite",
+        tone: "success",
+        title: `Join the ${context?.gigTitle ?? "gig"} WhatsApp group`,
+        intro: `Thanks for applying to ${context?.gigTitle ?? "this gig"} at ${context?.company ?? "Reelencer"}. The hiring team runs a WhatsApp group where accurate instructions and a guide on how to approach USA clients will be provided.`,
+        highlights: [
+          { label: "Channel", value: "WhatsApp group" },
+          { label: "Application", value: nextStatus === "Accepted" ? "Approved" : "In screening" },
+        ],
+        sections: [
+          ...(note ? [{ label: "From the hiring team", value: note }] : []),
+          {
+            label: "What you'll get in the group",
+            value: "Step-by-step instructions, a guide on approaching USA clients, and updates from the hiring team as soon as they're shared.",
+          },
+          {
+            label: "What to do now",
+            value: "Join the group with the button below, then tap \"I've joined\" on your application so the team knows you're in. Only join through this link, and never share passwords or OTPs in group chats.",
+          },
+        ],
+        ctaLabel: "Join the WhatsApp group",
+        ctaHref: nextProposal.whatsappLink?.trim() || context?.gigUrl,
+        secondaryCtaLabel: "View my application",
+        secondaryCtaHref: context?.gigUrl,
+      });
+    } else if (explicitNotificationMode === "whatsapp_invite") {
       mailStatus = await sendLifecycleNotification(to, context, {
         eyebrow: "WhatsApp Invite Issued",
         tone: "success",

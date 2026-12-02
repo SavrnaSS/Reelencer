@@ -6,7 +6,7 @@ type EmailMessage = {
   headers: Headers;
   setReject(reason: string): void;
 };
-type Environment = { GIG_INGEST_URL: string; GIG_INGEST_SECRET: string; SOCIAL_SYNC_URL?: string; WORKER_PURGE_URL?: string; AUTO_WITHDRAWAL_URL?: string; CRON_SECRET?: string };
+type Environment = { GIG_INGEST_URL: string; GIG_INGEST_SECRET: string; SOCIAL_SYNC_URL?: string; WORKER_PURGE_URL?: string; AUTO_WITHDRAWAL_URL?: string; WHATSAPP_INVITES_URL?: string; CRON_SECRET?: string };
 // Hourly jobs run on this minute of each hour (the cron itself fires every minute).
 const HOURLY_MINUTE = 5;
 
@@ -24,6 +24,7 @@ const worker = {
     const results = await Promise.allSettled([
       runJob(env.SOCIAL_SYNC_URL, "/api/jobs/social-sync", "social sync", env.CRON_SECRET),
       ...(env.WORKER_PURGE_URL ? [runJob(env.WORKER_PURGE_URL, "/api/jobs/worker-purge", "worker purge", env.CRON_SECRET)] : []),
+      ...(env.WHATSAPP_INVITES_URL ? [runJob(env.WHATSAPP_INVITES_URL, "/api/jobs/whatsapp-invites", "WhatsApp invites", env.CRON_SECRET)] : []),
       ...(env.AUTO_WITHDRAWAL_URL && event.scheduledTime !== undefined && new Date(event.scheduledTime).getUTCMinutes() === HOURLY_MINUTE
         ? [runJob(env.AUTO_WITHDRAWAL_URL, "/api/jobs/auto-withdrawals", "auto-withdrawal", env.CRON_SECRET)] : []),
     ]);
