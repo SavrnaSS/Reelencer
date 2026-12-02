@@ -202,7 +202,7 @@ function Row({ item, now, expanded, onToggle, onDone, onNotice }: {
               <p className="mt-1.5 text-[11.5px] text-[#7a827c]">
                 Removed {formatDateTime(item.removed.removedAt)} · {item.removed.blockRelink ? "handle blocked" : "handle not blocked"}
               </p>
-              {item.removedHandles.length > 1 ? <p className="mt-1 text-[11.5px] font-medium text-[#9a5b00]">Earlier on this gig: {item.removedHandles.slice(0, -1).map((h) => `@${h}`).join(", ")}</p> : null}
+              {item.removedHandles.length > 1 ? <p className="mt-1 text-[11.5px] font-medium text-[#9a5b00]">Removed {item.removedHandles.length} times on this gig: {Object.entries(item.removedHandles.reduce<Record<string, number>>((acc, h) => ({ ...acc, [`@${h}`]: (acc[`@${h}`] ?? 0) + 1 }), {})).map(([h, n]) => (n > 1 ? `${h} ×${n}` : h)).join(", ")}</p> : null}
             </div>
 
             {!account ? (

@@ -2,7 +2,7 @@
 
 import { useCallback, useEffect, useState } from "react";
 import { accountPlatformFor, type RemovedAccountRecord } from "@/lib/accountSetup";
-import { removalHeadline } from "@/lib/linkedAccountRemovalCopy";
+import { REMOVAL_REASON_OPTIONS, removalHeadline } from "@/lib/linkedAccountRemovalCopy";
 import { Button, Icon as UiIcon, cx } from "./dashboardUi";
 import PlatformGlyph from "./PlatformGlyph";
 
@@ -55,51 +55,94 @@ const shortDate = (value: string) => {
   return Number.isNaN(date.getTime()) || date.getTime() === 0 ? "" : date.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 };
 
+const REASON_LABEL = Object.fromEntries(REMOVAL_REASON_OPTIONS.map((r) => [r.id, r.label])) as Record<string, string>;
+const ordinal = (n: number) => `${n}${n % 100 >= 11 && n % 100 <= 13 ? "th" : ["th", "st", "nd", "rd"][n % 10] ?? "th"}`;
+
+type BannerGroup = { gigId: string; records: RemovedAccountItem[]; latest: RemovedAccountItem; relinkable: boolean; pending: RemovedAccountItem["pending"] };
+
+/** A gig's removals in one place: the latest reason up front, earlier ones in a history the creator can open. */
+function RemovalBanner({ group, onDismiss, onRelink }: { group: BannerGroup; onDismiss: () => void; onRelink: () => void }) {
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const { latest, records } = group;
+  const handles = [...new Set(records.map((r) => r.handle.toLowerCase()))];
+  const repeated = records.length > 1;
+  const title = handles.length > 1
+    ? `${handles.length} accounts were permanently removed${latest.gigTitle ? ` from ${latest.gigTitle}` : ""}`
+    : `@${latest.handle} was permanently removed${latest.gigTitle ? ` from ${latest.gigTitle}` : ""}`;
+  return (
+    <section role="status" aria-label={title} className="overflow-hidden rounded-2xl border border-[#ecdcb4] bg-[#fdf9ef]">
+      <div className="flex items-start gap-3 px-4 py-3.5 sm:px-5">
+        <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white text-[#9a5b00] ring-1 ring-[#ecdcb4]">
+          <UiIcon.Shield className="h-4 w-4" />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <p className="min-w-0 text-[14px] font-semibold leading-5 text-[#1a201c]">{title}</p>
+            {repeated ? <span className="shrink-0 rounded-full bg-[#fbe7c2] px-2 py-0.5 text-[11px] font-semibold text-[#7a4a0c]">Removed {records.length}×</span> : null}
+          </div>
+          <p className="mt-0.5 text-[12.5px] leading-5 text-[#5f4407]">
+            {removalHeadline(latest.reason, latest.handle, latest.gigTitle)}{" "}
+            Its reels are no longer tracked. Your wallet, past payouts and earnings claims aren&apos;t affected.
+          </p>
+          <p className="mt-1.5 text-[12px] leading-5 text-[#7a6a43]">
+            {shortDate(latest.removedAt) ? `${repeated ? `Latest removal ${shortDate(latest.removedAt)}, the ${ordinal(records.length)} on this gig` : `Removed ${shortDate(latest.removedAt)}`}. ` : ""}
+            {latest.blockRelink ? `@${latest.handle} can't be linked again.` : repeated ? `Linking @${latest.handle} again isn't recommended: use a fresh account dedicated to this gig.` : `@${latest.handle} can be linked again once it meets the gig norms.`}
+            {" "}Think it&apos;s a mistake? Contact Reelencer support within 7 days.
+          </p>
+
+          {repeated ? (
+            <div className="mt-2">
+              <button type="button" onClick={() => setHistoryOpen((open) => !open)} aria-expanded={historyOpen} className="inline-flex items-center gap-1 text-[12px] font-semibold text-[#6b4a05] underline-offset-2 hover:underline">
+                Removal history ({records.length})
+                <UiIcon.ChevronDown className={cx("h-3.5 w-3.5 transition", historyOpen && "rotate-180")} />
+              </button>
+              {historyOpen ? (
+                <ol className="mt-2 space-y-1.5 border-l-2 border-[#ecdcb4] pl-3">
+                  {records.map((record, index) => (
+                    <li key={record.removalId} className="text-[12px] leading-5 text-[#5f4407]">
+                      <span className="font-semibold text-[#1a201c]">{shortDate(record.removedAt) || "Earlier"}</span>
+                      {" · "}@{record.handle} · {REASON_LABEL[record.reason] ?? "Policy issue"}
+                      {index === 0 ? <span className="ml-1.5 rounded-full bg-white px-1.5 py-px text-[10.5px] font-semibold text-[#9a5b00] ring-1 ring-[#ecdcb4]">Latest</span> : null}
+                    </li>
+                  ))}
+                </ol>
+              ) : null}
+            </div>
+          ) : null}
+
+          {group.relinkable && !group.pending ? (
+            <div className="mt-3 flex flex-wrap gap-2">
+              <Button size="sm" variant="primary" onClick={onRelink}>Link a new account</Button>
+              <Button size="sm" onClick={onDismiss}>Got it</Button>
+            </div>
+          ) : null}
+        </div>
+        <button type="button" onClick={onDismiss} aria-label="Dismiss" className="-mr-1 -mt-1 grid h-8 w-8 shrink-0 place-items-center rounded-lg text-[#7a6a43] transition hover:bg-[#f6ecd2] hover:text-[#1a201c]">
+          <UiIcon.Close className="h-4 w-4" />
+        </button>
+      </div>
+    </section>
+  );
+}
+
 export default function RemovedAccountNotices({ items, userId, onRelink }: { items: RemovedAccountItem[]; userId: string | null; onRelink: (gigId: string) => void }) {
   const { seen, markSeen } = useSeenRemovals(userId);
   if (!items.length) return null;
   // Newest first; the banner only for removals not dismissed yet (and never before storage was read).
   const sorted = [...items].sort((a, b) => Date.parse(b.removedAt) - Date.parse(a.removedAt));
-  const banners = seen ? sorted.filter((item) => !seen.has(item.removalId)) : [];
+  // One banner per gig: its removals, newest first. Hidden once every removal in it was dismissed.
+  const groups = [...new Set(sorted.map((item) => item.gigId))].map((gigId) => {
+    const records = sorted.filter((item) => item.gigId === gigId);
+    return { gigId, records, latest: records[0], relinkable: records.some((r) => r.relinkable), pending: records.find((r) => r.pending)?.pending ?? null };
+  });
+  const banners = seen ? groups.filter((group) => group.records.some((r) => !seen.has(r.removalId))) : [];
   // One relink card per gig that still needs an account.
   const relinkCards = sorted.filter((item, index) => item.relinkable && sorted.findIndex((other) => other.relinkable && other.gigId === item.gigId) === index);
+  const dismiss = (group: (typeof groups)[number]) => group.records.forEach((r) => markSeen(r.removalId));
 
   return (
     <div className="space-y-3">
-      {banners.map((item) => (
-        <section key={item.removalId} role="status" aria-label={`@${item.handle} was removed`} className="overflow-hidden rounded-2xl border border-[#ecdcb4] bg-[#fdf9ef]">
-          <div className="flex items-start gap-3 px-4 py-3.5 sm:px-5">
-            <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white text-[#9a5b00] ring-1 ring-[#ecdcb4]">
-              <UiIcon.Shield className="h-4 w-4" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <p className="text-[14px] font-semibold leading-5 text-[#1a201c]">
-                @{item.handle} was permanently removed{item.gigTitle ? ` from ${item.gigTitle}` : ""}
-              </p>
-              <p className="mt-0.5 text-[12.5px] leading-5 text-[#5f4407]">
-                {removalHeadline(item.reason, item.handle, item.gigTitle)}{" "}
-                Its reels are no longer tracked. Your wallet, past payouts and earnings claims aren&apos;t affected.
-              </p>
-              <p className="mt-1.5 text-[12px] leading-5 text-[#7a6a43]">
-                {shortDate(item.removedAt) ? `Removed ${shortDate(item.removedAt)}. ` : ""}
-                {item.blockRelink ? `@${item.handle} can't be linked again.` : `@${item.handle} can be linked again once it meets the gig norms.`}
-                {" "}Think it&apos;s a mistake? Contact Reelencer support within 7 days.
-              </p>
-              {item.relinkable && !item.pending ? (
-                <div className="mt-3 flex flex-wrap gap-2">
-                  <Button size="sm" variant="primary" onClick={() => { markSeen(item.removalId); onRelink(item.gigId); }}>
-                    Link a new account
-                  </Button>
-                  <Button size="sm" onClick={() => markSeen(item.removalId)}>Got it</Button>
-                </div>
-              ) : null}
-            </div>
-            <button type="button" onClick={() => markSeen(item.removalId)} aria-label="Dismiss" className="-mr-1 -mt-1 grid h-8 w-8 shrink-0 place-items-center rounded-lg text-[#7a6a43] transition hover:bg-[#f6ecd2] hover:text-[#1a201c]">
-              <UiIcon.Close className="h-4 w-4" />
-            </button>
-          </div>
-        </section>
-      ))}
+      {banners.map((group) => <RemovalBanner key={group.gigId} group={group} onDismiss={() => dismiss(group)} onRelink={() => { dismiss(group); onRelink(group.gigId); }} />)}
 
       {relinkCards.map((item) => {
         const platform = accountPlatformFor(item.gigPlatform || item.platform);

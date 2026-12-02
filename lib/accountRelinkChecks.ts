@@ -73,7 +73,7 @@ export function relinkChecks(input: RelinkCheckInput): RelinkCheck[] {
       ? { id: "distinct", label: "Different account", status: "fail", detail: `${handle} was removed earlier and is blocked.` }
       : similar
         ? { id: "distinct", label: "Different account", status: "warn", detail: `Looks like a variant of removed @${key(similar)}. Check it's really a different account.` }
-        : { id: "distinct", label: "Different account", status: "pass", detail: replacements ? `Unlike the removed ${input.removedHandles.map((h) => `@${key(h)}`).join(", ")}.` : "Different handle." },
+        : { id: "distinct", label: "Different account", status: "pass", detail: replacements ? `Unlike the removed ${[...new Set(input.removedHandles.map((h) => `@${key(h)}`))].join(", ")}.` : "Different handle." },
     input.posts === undefined
       ? { id: "dedicated", label: "Dedicated to gig content", status: "pending", detail: "Post count not read yet." }
       : input.posts > DEDICATED_POST_LIMIT
@@ -83,7 +83,7 @@ export function relinkChecks(input: RelinkCheckInput): RelinkCheck[] {
       ? { id: "unused", label: "Not used elsewhere", status: "fail", detail: `${handle} is already linked to another creator or gig.` }
       : { id: "unused", label: "Not used elsewhere", status: "pass", detail: "Not linked anywhere else on Reelencer." },
     replacements >= 2
-      ? { id: "history", label: "Removal history", status: "warn", detail: `Replacement number ${replacements} for this gig. Review the new account closely.` }
+      ? { id: "history", label: "Removal history", status: "warn", detail: `${replacements} removals on this gig${new Set(input.removedHandles.map(key)).size < replacements ? " (the same account more than once)" : ""}. Review the new account closely.` }
       : { id: "history", label: "Removal history", status: "pass", detail: "First replacement for this gig." },
   ];
 }

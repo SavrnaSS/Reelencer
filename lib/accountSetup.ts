@@ -406,7 +406,7 @@ export const REMOVED_ACCOUNTS_KEPT = 10;
 
 export function readRemovedAccounts(raw: unknown): RemovedAccountRecord[] {
   if (!Array.isArray(raw)) return [];
-  return raw.flatMap((item): RemovedAccountRecord[] => {
+  const records = raw.flatMap((item): RemovedAccountRecord[] => {
     if (!item || typeof item !== "object") return [];
     const v = item as Record<string, unknown>;
     if (typeof v.removalId !== "string" || typeof v.handle !== "string" || !v.handle) return [];
@@ -415,7 +415,10 @@ export function readRemovedAccounts(raw: unknown): RemovedAccountRecord[] {
       removalId: v.removalId, handle: v.handle.replace(/^@+/, ""), platform: typeof v.platform === "string" ? v.platform : "",
       reason: typeof v.reason === "string" ? v.reason : "other", removedAt, blockRelink: v.blockRelink !== false, primary: v.primary !== false,
     }];
-  }).slice(-REMOVED_ACCOUNTS_KEPT);
+  }).sort((a, b) => Date.parse(a.removedAt) - Date.parse(b.removedAt)).slice(-REMOVED_ACCOUNTS_KEPT);
+  // The gig's own account removed again (linked back after an unblock) is still the gig's own account.
+  const gigHandles = new Set(records.filter((r) => r.primary).map((r) => handleKey(r.handle)));
+  return records.map((r) => (r.primary || !gigHandles.has(handleKey(r.handle)) ? r : { ...r, primary: true }));
 }
 
 const handleKey = (handle: string) => handle.trim().replace(/^@+/, "").toLowerCase();
@@ -462,9 +465,13 @@ export function planRemovalRecords(
   if (!missing.length) return null;
   let setup = proposal.accountSetup ?? null;
   let clearSetup = false;
+  // Handles already known as the gig's own account: removed again later, they still are.
+  const gigHandles = new Set(readRemovedAccounts(proposal.removedAccounts).filter((r) => r.primary).map((r) => handleKey(r.handle)));
   const added = missing.map((removal): RemovedAccountRecord => {
-    const primary = !!setup && handleKey(setup.handle) === handleKey(removal.handle) && Date.parse(setup.submittedAt) <= Date.parse(removal.removed_at);
-    if (primary) { setup = null; clearSetup = true; }
+    const matchesSetup = !!setup && handleKey(setup.handle) === handleKey(removal.handle) && Date.parse(setup.submittedAt) <= Date.parse(removal.removed_at);
+    if (matchesSetup) { setup = null; clearSetup = true; }
+    const primary = matchesSetup || gigHandles.has(handleKey(removal.handle));
+    if (primary) gigHandles.add(handleKey(removal.handle));
     return { removalId: removal.id, handle: removal.handle.replace(/^@+/, ""), platform: removal.platform, reason: removal.reason, removedAt: removal.removed_at, blockRelink: removal.block_relink, primary };
   });
   return { added, clearSetup };

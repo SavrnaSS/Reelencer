@@ -47,3 +47,25 @@ test("removals made before applications recorded them are repaired once, clearin
   const again = planRemovalRecords({ accountSetup: { handle: "aimoneygina", submittedAt: "2026-12-03T09:00:00Z" } }, [row]);
   assert.equal(again?.clearSetup, false);
 });
+
+test("the gig's account removed again after being linked back is still the gig's account, in order", () => {
+  // Stored out of order, the later removal of the same handle recorded as an extra account (older repair).
+  const records = readRemovedAccounts([
+    removal({ removalId: "late", removedAt: "2026-12-02T10:00:00Z", primary: false }),
+    removal({ removalId: "early", removedAt: "2026-11-30T10:00:00Z", primary: true }),
+    removal({ removalId: "extra", handle: "side.account", removedAt: "2026-12-01T10:00:00Z", primary: false }),
+  ]);
+  assert.deepEqual(records.map((r) => [r.removalId, r.primary]), [["early", true], ["extra", false], ["late", true]]);
+  assert.equal(latestPrimaryRemoval(records)?.removalId, "late");
+});
+
+test("repairing two removals of the same gig account marks both as the gig's account", async () => {
+  const { planRemovalRecords } = await import("@/lib/accountSetup");
+  const base = { handle: "aimoneygina", platform: "Instagram", reason: "off_brief", block_relink: false };
+  const plan = planRemovalRecords({ accountSetup: { handle: "aimoneygina", submittedAt: "2026-10-08T09:00:00Z" } }, [
+    { ...base, id: "b", removed_at: "2026-12-02T10:00:00Z" },
+    { ...base, id: "a", removed_at: "2026-11-30T10:00:00Z" },
+  ]);
+  assert.deepEqual(plan?.added.map((r) => [r.removalId, r.primary]), [["a", true], ["b", true]]);
+  assert.equal(plan?.clearSetup, true);
+});
