@@ -1432,11 +1432,26 @@ function AdminConsole({ adminId }: { adminId: string }) {
     ttlMs: LINKED_ACCOUNTS_FRESH_MS, maxAgeMs: 15 * 60_000, persist: true, validate: isLinkedAccountsData,
   });
   const refreshLinkedAccounts = linkedAccounts.refresh;
+  // Background social sync updates accounts every few seconds. Counts follow it at most every 30 s (with a trailing
+  // refresh), so the whole admin page isn't re-rendered for each synced account.
+  const socialCountsTimer = useRef<number | undefined>(undefined);
+  const socialCountsAt = useRef(0);
+  useEffect(() => () => window.clearTimeout(socialCountsTimer.current), []);
   const adminLive = useAdminLive(mounted && !devBypass, (kinds: Set<AdminLiveKind> | null) => {
     // Overview's queue owns its refresh. Invalidating here would abort that panel's new read.
     if (activeSection !== "Overview" && (!kinds || kinds.has("upi_configs") || kinds.has("worker_moderation") || kinds.has("worker_deletion_jobs"))) invalidateAdminUpiQueue(adminId);
-    if (!kinds || ["linked_social_accounts", "payout_batches", "view_payout_claims"].some(kind => kinds.has(kind as AdminLiveKind))) {
+    if (!kinds || ["payout_batches", "view_payout_claims"].some(kind => kinds.has(kind as AdminLiveKind))) {
+      window.clearTimeout(socialCountsTimer.current);
+      socialCountsTimer.current = undefined;
+      socialCountsAt.current = Date.now();
       void refreshOverviewCounts({ afterCurrent: true });
+    } else if (kinds.has("linked_social_accounts") && socialCountsTimer.current === undefined) {
+      const wait = Math.max(0, socialCountsAt.current + 30_000 - Date.now());
+      socialCountsTimer.current = window.setTimeout(() => {
+        socialCountsTimer.current = undefined;
+        socialCountsAt.current = Date.now();
+        void refreshOverviewCounts({ afterCurrent: true });
+      }, wait);
     }
     // Gig tools own their visible data; avoid loading the worker snapshot behind them.
     if (ownsItsData || activeSection === "Overview") return;

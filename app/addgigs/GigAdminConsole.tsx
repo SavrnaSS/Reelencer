@@ -428,7 +428,7 @@ function makeId() {
 
 export type { GigAdminView } from "@/lib/adminNavigation";
 
-export default function GigAdminConsole({
+function GigAdminConsole({
   view = "create-new-gig",
   nextPath = "/addgigs/create-new-gig",
   authorized = false,
@@ -457,6 +457,10 @@ export default function GigAdminConsole({
   const assignmentsLoading = !loadedResources.assignments && !loadErrors.assignments;
   const [gigs, setGigs] = useState<Gig[]>([]);
   const [apps, setApps] = useState<GigApplication[]>([]);
+  // The list exactly as the server last sent it; local edits replace `apps`, so a refresh is never skipped over them.
+  const serverApps = useRef<{ text: string; apps: GigApplication[] } | null>(null);
+  const appsNow = useRef(apps);
+  appsNow.current = apps;
   const [assignments, setAssignments] = useState<Assignment[]>([]);
   const [assignmentsRefreshing, setAssignmentsRefreshing] = useState(false);
   const [lastRefreshAt, setLastRefreshAt] = useState<string | null>(null);
@@ -490,6 +494,18 @@ export default function GigAdminConsole({
   const [appsRefreshing, setAppsRefreshing] = useState(false);
   const [appsSyncedAt, setAppsSyncedAt] = useState<string | null>(null);
   const [appDrawer, setAppDrawer] = useState<"message" | "automation" | "whatsapp" | null>(null);
+  // While a drawer is open the list behind it isn't being read: hold live refreshes and apply them once on close,
+  // so the drawer never competes with a re-render of thousands of application rows.
+  const drawerOpenRef = useRef(false);
+  const heldLive = useRef<{ kinds: Set<AdminLiveKind> | null } | null>(null);
+  const applyLiveRef = useRef<(kinds: Set<AdminLiveKind> | null) => void>(() => undefined);
+  useEffect(() => {
+    drawerOpenRef.current = appDrawer !== null;
+    if (appDrawer !== null || !heldLive.current) return;
+    const { kinds } = heldLive.current;
+    heldLive.current = null;
+    applyLiveRef.current(kinds);
+  }, [appDrawer]);
   const [bulkApplicationActionId, setBulkApplicationActionId] = useState<string | null>(null);
   const [applicationBulkProgress, setApplicationBulkProgress] = useState<BulkProgress>(null);
   const [editingGig, setEditingGigState] = useState<Gig | null>(null);
@@ -695,15 +711,26 @@ export default function GigAdminConsole({
     setAppsRefreshing(true);
     try {
       const res = await fetch("/api/gig-applications", { signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]) });
-      const payload = await res.json();
+      const text = await res.text();
+      // Nothing changed (the usual case for a periodic refresh): skip re-rendering thousands of rows.
+      if (res.ok && serverApps.current && text === serverApps.current.text && appsNow.current === serverApps.current.apps) {
+        if (!signal.aborted) setLoadErrors(previous => previous.applications ? { ...previous, applications: undefined } : previous);
+        return;
+      }
+      let payload: unknown = null;
+      try { payload = JSON.parse(text); } catch { /* handled below */ }
       if (!res.ok || !Array.isArray(payload)) throw new Error("Applications could not be refreshed.");
       if (signal.aborted || pendingApplicationWrites.current) return;
       const safe = payload as GigApplication[];
       const previous = seenAppIds.current;
       const fresh = previous && announce ? safe.filter(app => !previous.has(String(app.id))) : [];
       seenAppIds.current = new Set(safe.map(app => String(app.id)));
-      setApps(safe);
-      setAppsSyncedAt(new Date().toISOString());
+      serverApps.current = { text, apps: safe };
+      // A background update: React renders it in slices and lets clicks and typing go first.
+      React.startTransition(() => {
+        setApps(safe);
+        setAppsSyncedAt(new Date().toISOString());
+      });
       setLoadedResources(previous => ({ ...previous, applications: true }));
       setLoadErrors(previous => ({ ...previous, applications: undefined }));
       if (fresh.length) {
@@ -807,6 +834,14 @@ export default function GigAdminConsole({
   }, [active, adminReady]);
 
   useAdminLive(adminReady && active, kinds => {
+    if (drawerOpenRef.current) {
+      const held = heldLive.current;
+      heldLive.current = { kinds: !kinds || (held && !held.kinds) ? null : new Set([...(held?.kinds ?? []), ...kinds]) };
+      return;
+    }
+    applyLiveRef.current(kinds);
+  }, { refreshOnConnect: true });
+  applyLiveRef.current = (kinds: Set<AdminLiveKind> | null) => {
     if (!kinds) void loadGigs({ afterCurrent: true });
     if (!kinds || kinds.has("worker_kyc")) void fetchKyc({ preserveFeedback: true, afterCurrent: true });
     if (!kinds || kinds.has("gig_applications") || kinds.has("worker_moderation") || kinds.has("worker_deletion_jobs")) {
@@ -815,7 +850,7 @@ export default function GigAdminConsole({
     if (!kinds || kinds.has("gig_assignments") || kinds.has("gig_account_credentials")) void loadAssignments({ afterCurrent: true });
     if (!kinds || kinds.has("social_account_requests")) void loadLinkedSummary({ afterCurrent: true });
     window.dispatchEvent(new CustomEvent<AdminLiveKind[] | null>("admin-live", { detail: kinds ? [...kinds] : null }));
-  }, { refreshOnConnect: true });
+  };
 
   const appsForGig = useMemo(() => {
     if (selectedGigId === "All") return apps;
@@ -3329,7 +3364,8 @@ export default function GigAdminConsole({
                           <div
                             key={app.id}
                             data-queue-app={app.id}
-                            className={`group relative flex gap-2.5 rounded-[12px] border px-3 py-2.5 transition ${
+                            // Off-screen rows skip layout and paint until scrolled near.
+                            className={`group relative flex gap-2.5 rounded-[12px] border px-3 py-2.5 transition [content-visibility:auto] [contain-intrinsic-size:auto_92px] ${
                               active
                                 ? "border-[#1f2b24] bg-[#f7f8f6] shadow-[inset_3px_0_0_#1f2b24]"
                                 : checked
@@ -3532,3 +3568,6 @@ export default function GigAdminConsole({
     </div>
   );
 }
+
+// The admin page re-renders often (live counts); the console only needs to when its own props change.
+export default React.memo(GigAdminConsole);
