@@ -390,16 +390,100 @@ function CodeSlot({ code, error, onRetry, size }: { code: string | null; error: 
   return <Skeleton className={size === "lg" ? "h-11 w-40" : "h-9 w-36"} />;
 }
 
-/** Why the gig's previous account was removed, and what the new one has to be. Shown while a fresh account is set up. */
+const HIDDEN_NOTICES_KEY = "reelencer:relink-notice-hidden:v1";
+const HIDDEN_NOTICES_EVENT = "reelencer:relink-notice-hidden";
+let hiddenNoticesFallback = "[]";
+
+function readHiddenNotices() {
+  try {
+    return window.localStorage.getItem(HIDDEN_NOTICES_KEY) ?? hiddenNoticesFallback;
+  } catch {
+    return hiddenNoticesFallback;
+  }
+}
+
+function subscribeHiddenNotices(notify: () => void) {
+  const onStorage = (event: StorageEvent) => { if (!event.key || event.key === HIDDEN_NOTICES_KEY) notify(); };
+  window.addEventListener("storage", onStorage);
+  window.addEventListener(HIDDEN_NOTICES_EVENT, notify);
+  return () => { window.removeEventListener("storage", onStorage); window.removeEventListener(HIDDEN_NOTICES_EVENT, notify); };
+}
+
+/**
+ * Whether the creator closed the removal notice for this removal, remembered on this device. Read synchronously, so a
+ * closed notice never flashes back in on a refresh; other tabs follow along. A newer removal shows the notice again.
+ */
+function useRelinkNoticeHidden(removalId: string) {
+  const raw = useSyncExternalStore(subscribeHiddenNotices, readHiddenNotices, () => "[]");
+  const hidden = useMemo(() => {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return Array.isArray(parsed) && parsed.includes(removalId);
+    } catch {
+      return false;
+    }
+  }, [raw, removalId]);
+  const setHidden = useCallback((next: boolean) => {
+    let current: string[] = [];
+    try {
+      const parsed: unknown = JSON.parse(readHiddenNotices());
+      if (Array.isArray(parsed)) current = parsed.filter((id): id is string => typeof id === "string");
+    } catch { /* replaced below */ }
+    const ids = next ? [...new Set([...current, removalId])].slice(-50) : current.filter((id) => id !== removalId);
+    hiddenNoticesFallback = JSON.stringify(ids);
+    try { window.localStorage.setItem(HIDDEN_NOTICES_KEY, hiddenNoticesFallback); } catch { /* private mode: hidden for this visit */ }
+    window.dispatchEvent(new Event(HIDDEN_NOTICES_EVENT));
+  }, [removalId]);
+  return [hidden, setHidden] as const;
+}
+
+function CloseNoticeButton({ onClick, label, className }: { onClick: () => void; label: string; className?: string }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      title="Hide"
+      className={cx("grid h-8 w-8 shrink-0 place-items-center rounded-lg text-[#8a7443] transition hover:bg-[#f6ecd2] hover:text-[#1a201c] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#c9a24a]", className)}
+    >
+      <UiIcon.Close className="h-4 w-4" />
+    </button>
+  );
+}
+
+/**
+ * Why the gig's previous account was removed, and what the new one has to be. Shown while a fresh account is set up.
+ * The creator can close it; it then folds into a one-line reminder they can open again.
+ */
 function RelinkNotice({ removal, gigTitle, compact = false }: { removal: RemovedAccountRecord; gigTitle: string; compact?: boolean }) {
+  const [hidden, setHidden] = useRelinkNoticeHidden(removal.removalId);
   const when = new Date(removal.removedAt);
   const date = Number.isNaN(when.getTime()) || when.getTime() === 0 ? null : when.toLocaleDateString(undefined, { day: "numeric", month: "short" });
   if (compact) {
+    if (hidden) return null;
     return (
-      <p className="flex items-start gap-2 border-b border-[#ecdcb4] bg-[#fdf9ef] px-4 py-2.5 text-[12px] leading-5 text-[#6b4a05] @md:px-5">
-        <UiIcon.Shield className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-        <span>Replacing @{removal.handle}, which was removed{date ? ` on ${date}` : ""}{removal.blockRelink ? " and blocked" : ""}. Your new account is reviewed before your reels are tracked again.</span>
-      </p>
+      <div className="flex items-start gap-2 border-b border-[#ecdcb4] bg-[#fdf9ef] py-1.5 pl-4 pr-2 text-[12px] leading-5 text-[#6b4a05] @md:pl-5">
+        <UiIcon.Shield className="mt-2 h-3.5 w-3.5 shrink-0" />
+        <p className="min-w-0 flex-1 py-1 [overflow-wrap:anywhere]">Replacing @{removal.handle}, which was removed{date ? ` on ${date}` : ""}{removal.blockRelink ? " and blocked" : ""}. Your new account is reviewed before your reels are tracked again.</p>
+        <CloseNoticeButton onClick={() => setHidden(true)} label="Hide this notice" className="h-7 w-7" />
+      </div>
+    );
+  }
+  if (hidden) {
+    return (
+      <div className="mx-4 mt-4 @md:mx-5">
+        <button
+          type="button"
+          onClick={() => setHidden(false)}
+          aria-expanded={false}
+          className="group inline-flex max-w-full items-center gap-1.5 rounded-full border border-[#ecdcb4] bg-[#fdf9ef] px-2.5 py-1 text-[11.5px] font-medium text-[#6b4a05] transition hover:bg-[#f9f0d9] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#c9a24a]"
+        >
+          <UiIcon.Shield className="h-3 w-3 shrink-0" />
+          <span className="truncate">Why was @{removal.handle} removed?</span>
+          {removal.blockRelink ? <span className="shrink-0 rounded-full bg-[#fdf0ef] px-1.5 text-[10.5px] font-semibold text-[#b42318]">Blocked</span> : null}
+          <UiIcon.ChevronDown className="h-3 w-3 shrink-0 transition group-hover:translate-y-px" />
+        </button>
+      </div>
     );
   }
   const tips = [
@@ -408,22 +492,23 @@ function RelinkNotice({ removal, gigTitle, compact = false }: { removal: Removed
     removal.blockRelink ? `The Reelencer team blocked @${removal.handle}, so it can't be linked again: set up a fresh account instead.` : `You can reuse @${removal.handle} only once it meets the gig norms.`,
   ];
   return (
-    <div role="note" className="mx-4 mt-4 overflow-hidden rounded-xl border border-[#ecdcb4] bg-[#fdf9ef] @md:mx-5">
-      <div className="flex items-start gap-2.5 px-3.5 py-3">
-        <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white text-[#9a5b00] ring-1 ring-[#ecdcb4]">
+    <div role="note" aria-label={`@${removal.handle} was removed`} className="mx-4 mt-4 overflow-hidden rounded-xl border border-[#ecdcb4] bg-[#fdf9ef] @md:mx-5">
+      <div className="flex items-start gap-2.5 py-3 pl-3.5 pr-2">
+        <span className="mt-0.5 hidden h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white text-[#9a5b00] ring-1 ring-[#ecdcb4] @xs:flex">
           <UiIcon.Shield className="h-3.5 w-3.5" />
         </span>
-        <div className="min-w-0">
+        <div className="min-w-0 flex-1">
           <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] font-semibold leading-5 text-[#1a201c]">
-            <span>@{removal.handle} was removed from this gig{date ? ` on ${date}` : ""}</span>
+            <span className="min-w-0 [overflow-wrap:anywhere]">@{removal.handle} was removed from this gig{date ? ` on ${date}` : ""}</span>
             {removal.blockRelink ? <span className="rounded-full bg-[#fdf0ef] px-2 py-0.5 text-[11px] font-semibold text-[#b42318]">Blocked</span> : null}
           </p>
-          <p className="mt-0.5 text-[12.5px] leading-5 text-[#5f4407]">{removalHeadline(removal.reason, removal.handle, gigTitle)} Your wallet, payouts and approval for this gig are unchanged.</p>
+          <p className="mt-0.5 text-[12.5px] leading-5 text-[#5f4407] [overflow-wrap:anywhere]">{removalHeadline(removal.reason, removal.handle, gigTitle)} Your wallet, payouts and approval for this gig are unchanged.</p>
         </div>
+        <CloseNoticeButton onClick={() => setHidden(true)} label="Hide this notice" className="-mt-1" />
       </div>
       <ul className="space-y-1 border-t border-[#f1e5c6] bg-white/60 px-3.5 py-2.5">
         {tips.map((tip) => (
-          <li key={tip} className="flex gap-2 text-[12.5px] leading-5 text-[#3b443e]">
+          <li key={tip} className="flex gap-2 text-[12.5px] leading-5 text-[#3b443e] [overflow-wrap:anywhere]">
             <UiIcon.Check className="mt-1 h-3 w-3 shrink-0 text-[#2e7d4f]" />
             {tip}
           </li>

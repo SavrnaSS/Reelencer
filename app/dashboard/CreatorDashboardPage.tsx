@@ -66,7 +66,7 @@ import {
   FEEDBACK_MIN_MESSAGE_LENGTH,
   type FeedbackCategory,
 } from "@/lib/feedback";
-import { ACCOUNT_SETUP_ANCHOR, accountPlatformFor, latestPrimaryRemoval, needsRelink, payoutPhrase, readRemovedAccounts, type AccountSetupView, type RemovedAccountRecord } from "@/lib/accountSetup";
+import { ACCOUNT_SETUP_ANCHOR, accountPlatformFor, handleBlocked, latestPrimaryRemoval, needsRelink, payoutPhrase, readRemovedAccounts, type AccountSetupView, type RemovedAccountRecord } from "@/lib/accountSetup";
 import { resolveGigApplicationMode, type GigApplicationMode } from "@/lib/gigApplicationMode";
 import { supabase } from "@/lib/supabaseClient";
 import CompanyLogo from "./CompanyLogo";
@@ -4112,6 +4112,14 @@ export default function DashboardPage() {
   }, [normalizedAssignments]);
 
   const payoutSummary = useMemo(() => summarizePayoutBatches(payoutBatches), [payoutBatches]);
+  /** What the jobs list says about a removed gig account: which handle, whether it's blocked, how often it was removed. */
+  const relinkContext = (raw: unknown) => {
+    const records = readRemovedAccounts(raw);
+    const latest = latestPrimaryRemoval(records);
+    if (!latest) return null;
+    const same = records.filter((r) => r.handle.toLowerCase() === latest.handle.toLowerCase());
+    return { handle: latest.handle, blocked: handleBlocked(same, latest.handle), removals: same.length };
+  };
   // Accounts the team permanently removed, newest last per application, for the Linked page's notices.
   const removedAccountItems = useMemo(() => applications.flatMap((application) => {
     const gigId = String(application.gigId ?? "");
@@ -4153,7 +4161,7 @@ export default function DashboardPage() {
                 : setup
                   ? "verifying"
                   : "setup";
-      map.set(gigId, { state, handle: account?.handle || issue?.handle || setup?.handle || undefined, relink: !account && needsRelink(application), ...postingProgress(account ?? issue, payoutBatches) });
+      map.set(gigId, { state, handle: account?.handle || issue?.handle || setup?.handle || undefined, relink: !account && needsRelink(application) ? relinkContext(application.proposal?.removedAccounts) : null, ...postingProgress(account ?? issue, payoutBatches) });
     });
     return map;
   }, [applications, gigById, linkedAccounts, payoutBatches, socialAccounts.load]);

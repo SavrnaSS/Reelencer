@@ -82,75 +82,106 @@ function LockGlyph({ className = "h-3 w-3" }: { className?: string }) {
   );
 }
 
+type StepState = "done" | "current" | "attention" | "upcoming";
+
 /**
- * What to do while the gig has no account. A blocked handle gets its own wording: the creator is told plainly the
- * old account can't come back and is walked to a fresh one, with the three setup steps at a glance.
+ * What to do while the gig has no account, sized by the card's own width (container queries), so it reads well in
+ * a narrow column, beside the sidebar or full width. A blocked or repeatedly removed handle is named plainly and the
+ * creator is walked to a fresh account; once they've sent one, the same stepper shows where it stands.
  */
 function RelinkCard({ item, blocked, removals, onRelink }: { item: RemovedAccountItem; blocked: boolean; removals: number; onRelink: () => void }) {
   const platform = accountPlatformFor(item.gigPlatform || item.platform);
   const pending = item.pending;
   const fresh = blocked || removals > 1;
-  const title = pending ? `@${pending.handle} is in review` : `Link a ${fresh ? "fresh" : "new"} ${platform.label} account`;
-  const body = pending
-    ? pending.changesRequested
-      ? `The team asked for a change before approving it for ${item.gigTitle}.`
-      : `It replaces @${item.handle} on ${item.gigTitle}. Once approved, it shows here with its reels and earnings.`
-    : blocked
-      ? `You're still approved for ${item.gigTitle}. The Reelencer team blocked @${item.handle}, so it can't be linked again. Set up a fresh account used only for this gig's content to keep earning.`
-      : removals > 1
-        ? `You're still approved for ${item.gigTitle}. @${item.handle} was removed ${removals} times, so link a fresh account used only for this gig's content.`
-        : `You're still approved for ${item.gigTitle}. Link an account dedicated to gig content to keep earning. @${item.handle} can be reused only once it meets the gig norms.`;
+  const changes = !!pending?.changesRequested;
+  const title = pending
+    ? changes ? `Update @${pending.handle}` : `@${pending.handle} is with the team`
+    : `Link a ${fresh ? "fresh" : "new"} ${platform.label} account`;
+  const summary = pending
+    ? changes ? "The team asked for a change before approving it. Fix it from the gig page and it goes straight back for review." : "It's verified and waiting for approval. Once approved, it appears here with its reels and earnings."
+    : blocked ? `The Reelencer team blocked @${item.handle}, so it can't come back. Set up a fresh account used only for this gig's content.`
+      : fresh ? `@${item.handle} was removed ${removals} times. Set up a fresh account used only for this gig's content.`
+        : `Link an account dedicated to gig content. @${item.handle} can come back only once it meets the gig norms.`;
+  const steps: Array<{ title: string; body: string; state: StepState }> = [
+    { title: `Create a ${fresh ? "fresh" : "new"} account`, body: "Only gig content: no personal posts or reposts.", state: pending ? "done" : "current" },
+    { title: "Add your code to its bio", body: "You'll find it on the gig page.", state: pending ? "done" : "upcoming" },
+    { title: "Enter its username", body: "We check the bio automatically.", state: pending ? (changes ? "attention" : "done") : "upcoming" },
+    { title: "Team approves it", body: "Then reels are tracked and paid again.", state: pending && !changes ? "current" : "upcoming" },
+  ];
+  const tone = blocked && !pending ? "border-[#f0d3cf]" : changes ? "border-[#ecdcb4]" : "border-[#e3e5e1]";
+  const action = !pending ? (fresh ? "Link a fresh account" : "Link account") : changes ? "Update account" : "View status";
+
   return (
-    <section aria-label={title} className={cx("overflow-hidden rounded-2xl border bg-white", blocked && !pending ? "border-[#f0d3cf]" : "border-[#e3e5e1]")}>
-      <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-center sm:gap-4 sm:p-5">
-        <span className={cx("relative flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ring-1", pending ? "bg-[#f5f9fd] text-[#1f4a73] ring-[#d7e4f3]" : "bg-[#f1f3f0] text-[#1a201c] ring-[#e3e5e1]")}>
-          <PlatformGlyph platform={platform} />
-          {blocked && !pending ? (
-            <span className="absolute -bottom-1 -right-1 flex h-[18px] w-[18px] items-center justify-center rounded-full bg-[#b42318] text-white ring-2 ring-white">
-              <LockGlyph className="h-2.5 w-2.5" />
-            </span>
-          ) : null}
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
-            <h3 className="min-w-0 text-[14.5px] font-semibold text-[#1a201c] [overflow-wrap:anywhere]">{title}</h3>
-            <span className={cx("rounded-full px-2 py-0.5 text-[11px] font-semibold", pending ? pending.changesRequested ? "bg-[#fdf0d2] text-[#6b4a05]" : "bg-[#e0ecf8] text-[#1f4a73]" : "bg-[#eef1ed] text-[#2b5d4a]")}>
-              {pending ? (pending.changesRequested ? "Changes requested" : "With the team") : "Approval kept"}
-            </span>
+    <section aria-label={title} className={cx("@container overflow-hidden rounded-2xl border bg-white shadow-[0_1px_2px_rgba(26,32,28,0.04)]", tone)}>
+      <div className="grid gap-4 p-4 @lg:p-5 @3xl:grid-cols-[minmax(0,1fr)_auto] @3xl:items-center @3xl:gap-6">
+        <div className="flex min-w-0 gap-3.5">
+          <span className={cx("relative flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ring-1 @lg:h-12 @lg:w-12", pending ? changes ? "bg-[#fdf9ef] text-[#9a5b00] ring-[#ecdcb4]" : "bg-[#f5f9fd] text-[#1f4a73] ring-[#d7e4f3]" : "bg-[#f1f3f0] text-[#1a201c] ring-[#e3e5e1]")}>
+            <PlatformGlyph platform={platform} />
             {blocked && !pending ? (
-              <span className="inline-flex max-w-full items-center gap-1 rounded-full bg-[#fdf0ef] px-2 py-0.5 text-[11px] font-semibold text-[#b42318]">
-                <LockGlyph />
-                <span className="truncate">@{item.handle} blocked</span>
+              <span className="absolute -bottom-1 -right-1 flex h-[18px] w-[18px] items-center justify-center rounded-full bg-[#b42318] text-white ring-2 ring-white" title={`@${item.handle} is blocked`}>
+                <LockGlyph className="h-2.5 w-2.5" />
               </span>
             ) : null}
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#2e7d4f]">{pending ? "Replacement account" : "Keep earning on this gig"}</p>
+            <h3 className="mt-0.5 text-[15px] font-semibold leading-5 text-[#1a201c] [overflow-wrap:anywhere] @lg:text-[15.5px]">{title}</h3>
+            <p className="mt-0.5 truncate text-[12.5px] font-medium text-[#3b443e]" title={item.gigTitle}>{item.gigTitle}</p>
+            <p className="mt-1.5 max-w-[68ch] text-[12.5px] leading-5 text-[#616a64] [overflow-wrap:anywhere]">{summary}</p>
+            <ul className="mt-2.5 flex flex-wrap gap-1.5" aria-label="Status">
+              <li className="inline-flex items-center gap-1 rounded-full bg-[#eef6ec] px-2 py-0.5 text-[11px] font-semibold text-[#226b40]">
+                <UiIcon.Check className="h-3 w-3" />Approval kept
+              </li>
+              <li className="inline-flex max-w-full items-center gap-1 rounded-full bg-[#f1f3f0] px-2 py-0.5 text-[11px] font-semibold text-[#4b544e]">
+                <span className="truncate">@{item.handle} removed{removals > 1 ? ` ${removals}×` : ""}</span>
+              </li>
+              {blocked ? (
+                <li className="inline-flex items-center gap-1 rounded-full bg-[#fdf0ef] px-2 py-0.5 text-[11px] font-semibold text-[#b42318]">
+                  <LockGlyph />Can&apos;t be relinked
+                </li>
+              ) : null}
+              {pending ? (
+                <li className={cx("inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold", changes ? "bg-[#fdf0d2] text-[#6b4a05]" : "bg-[#e0ecf8] text-[#1f4a73]")}>
+                  {changes ? "Changes requested" : "In review"}
+                </li>
+              ) : null}
+            </ul>
           </div>
-          <p className="mt-0.5 max-w-[78ch] text-[12.5px] leading-5 text-[#616a64] [overflow-wrap:anywhere]">{body}</p>
         </div>
-        {!pending || pending.changesRequested ? (
-          <Button variant="primary" className="w-full shrink-0 sm:w-auto" onClick={onRelink}>
-            {pending ? "Update account" : fresh ? "Link a fresh account" : "Link account"}
+        <div className="flex flex-col gap-1.5 @3xl:items-end">
+          <Button variant={!pending || changes ? "primary" : "secondary"} className="w-full @3xl:w-auto" onClick={onRelink}>
+            {action}
+            <UiIcon.ChevronRight className="h-4 w-4" />
           </Button>
-        ) : (
-          <Button className="w-full shrink-0 sm:w-auto" onClick={onRelink}>View status</Button>
-        )}
+          <p className="text-center text-[11.5px] text-[#8a928c] @3xl:text-right">
+            {pending ? "Opens the gig page" : "About 5 minutes · no password needed"}
+          </p>
+        </div>
       </div>
-      {fresh && !pending ? (
-        <ol className="grid grid-cols-1 gap-px border-t border-[#eef0ec] bg-[#eef0ec] min-[520px]:grid-cols-3">
-          {[
-            { title: `Create a fresh ${platform.label} account`, body: "Only gig content: no personal posts or reposts." },
-            { title: "Add your code to its bio", body: "Shown on the gig page when you start." },
-            { title: "Enter its username", body: "We verify it, then the team approves it." },
-          ].map((step, index) => (
-            <li key={step.title} className="flex gap-2.5 bg-[#fafbf9] px-4 py-2.5 sm:px-5">
-              <span className="mt-px flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#1f2b24] text-[10.5px] font-bold text-white">{index + 1}</span>
-              <span className="min-w-0">
-                <span className="block text-[12.5px] font-semibold leading-5 text-[#1a201c]">{step.title}</span>
-                <span className="block text-[11.5px] leading-4 text-[#7a827c]">{step.body}</span>
-              </span>
-            </li>
-          ))}
-        </ol>
-      ) : null}
+
+      <ol aria-label="Steps" className="grid gap-0 border-t border-[#eef0ec] bg-[#fafbf9] px-4 py-3.5 @lg:px-5 @2xl:grid-cols-4 @2xl:gap-3">
+        {steps.map((step, index) => (
+          <li key={step.title} aria-current={step.state === "current" ? "step" : undefined} className="relative flex gap-3 pb-3.5 last:pb-0 @2xl:flex-col @2xl:gap-2 @2xl:pb-0">
+            {/* Connector: down the side on narrow cards, across the top on wide ones. */}
+            {index < steps.length - 1 ? (
+              <span aria-hidden="true" className={cx("absolute left-[11px] top-7 bottom-0 w-px @2xl:left-8 @2xl:right-0 @2xl:top-3 @2xl:bottom-auto @2xl:h-px @2xl:w-auto", step.state === "done" ? "bg-[#9cc9a8]" : "bg-[#e3e5e1]")} />
+            ) : null}
+            <span className={cx(
+              "relative z-[1] flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[11px] font-bold",
+              step.state === "done" ? "bg-[#2e7d4f] text-white"
+                : step.state === "current" ? "bg-[#1f2b24] text-white ring-4 ring-[#1f2b24]/10"
+                  : step.state === "attention" ? "bg-[#c58316] text-white ring-4 ring-[#c58316]/15"
+                    : "bg-white text-[#8a928c] ring-1 ring-[#d9ddd8]",
+            )}>
+              {step.state === "done" ? <UiIcon.Check className="h-3 w-3" /> : step.state === "attention" ? "!" : index + 1}
+            </span>
+            <span className="min-w-0 @2xl:pr-2">
+              <span className={cx("block text-[12.5px] font-semibold leading-5", step.state === "upcoming" ? "text-[#4b544e]" : "text-[#1a201c]")}>{step.title}</span>
+              <span className="block text-[11.5px] leading-4 text-[#7a827c]">{step.state === "attention" ? "The team asked for a change." : step.body}</span>
+            </span>
+          </li>
+        ))}
+      </ol>
     </section>
   );
 }

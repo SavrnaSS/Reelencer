@@ -57,8 +57,8 @@ type JobsApplication = { id: string; gigId: string; status: string; appliedAt: s
 export type JobPosting = {
   state: "checking" | "setup" | "verifying" | "changes" | "fix" | "linked";
   handle?: string;
-  /** The team removed the gig's account; the setup is for a fresh one. */
-  relink?: boolean;
+  /** The team removed the gig's account; the setup is for a replacement. */
+  relink?: { handle: string; blocked: boolean; removals: number } | null;
   submitted: number;
   approved: number;
   inReview: number;
@@ -137,11 +137,20 @@ const plural = (count: number, word: string) => `${count} ${word}${count === 1 ?
 function postingSummary(posting: JobPosting | undefined, platform: string) {
   const at = posting?.handle ? `@${posting.handle}` : `your ${platform} account`;
   if (!posting || posting.state === "checking") return { tone: "wait" as const, text: "Checking your linked account…", next: "" };
-  if (posting.state === "setup") return posting.relink
-    ? { tone: "todo" as const, text: `Link a new ${platform} account`, next: "Your previous account was removed" }
-    : { tone: "todo" as const, text: `Set up your ${platform} account`, next: "Link it to start posting" };
-  if (posting.state === "verifying") return { tone: "wait" as const, text: `${at} · verifying it's yours`, next: "Add your code to the bio" };
-  if (posting.state === "changes") return { tone: "bad" as const, text: `${at} needs changes`, next: "See the team's note" };
+  const relink = posting.relink;
+  if (posting.state === "setup" && relink) {
+    const fresh = relink.blocked || relink.removals > 1;
+    return {
+      tone: "todo" as const,
+      text: `Link a ${fresh ? "fresh" : "new"} ${platform} account`,
+      next: relink.blocked ? `@${relink.handle} is blocked, so use a fresh account` : relink.removals > 1 ? `@${relink.handle} was removed ${relink.removals}×, so use a fresh account` : `@${relink.handle} was removed. Link a replacement`,
+    };
+  }
+  if (posting.state === "setup") return { tone: "todo" as const, text: `Set up your ${platform} account`, next: "Link it to start posting" };
+  if (posting.state === "verifying") return relink
+    ? { tone: "wait" as const, text: `${at} · replacing @${relink.handle}`, next: "Keep your code in the bio; the team reviews it next" }
+    : { tone: "wait" as const, text: `${at} · verifying it's yours`, next: "Add your code to the bio" };
+  if (posting.state === "changes") return { tone: "bad" as const, text: `${at} needs changes`, next: relink ? "See the team's note, then update it on the gig page" : "See the team's note" };
   if (posting.state === "fix") return { tone: "bad" as const, text: `${at} couldn't be found`, next: "Verify the account again" };
   if (!posting.submitted) return { tone: "todo" as const, text: `Posting on ${at}`, next: "Post and submit your first reel", short: at };
   return { tone: "good" as const, text: `Posting on ${at}`, next: "", short: at };
@@ -186,8 +195,13 @@ function PostingStrip({ row, posting, onOpen, className }: { row: Row; posting?:
   const iconTone = summary.tone === "good" ? "bg-[#e7f3ea] text-[#24613a]" : summary.tone === "bad" ? "bg-[#fbe9e6] text-[#9a3b2f]" : summary.tone === "wait" ? "bg-[#fbf1dc] text-[#8a5a12]" : "bg-white text-[#2b5d4a] ring-1 ring-[#dfe5df]";
   const body = (
     <>
-      <span className={cx("flex h-8 w-8 shrink-0 items-center justify-center rounded-lg", iconTone)}>
+      <span className={cx("relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg", iconTone)}>
         <PlatformGlyph platform={platform} className="h-4 w-4" />
+        {posting?.relink?.blocked && posting.state === "setup" ? (
+          <span aria-hidden="true" className="absolute -bottom-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full bg-[#b42318] text-white ring-2 ring-white">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" className="h-2 w-2"><rect x="5" y="11" width="14" height="9" rx="2" /><path d="M8 11V8a4 4 0 0 1 8 0v3" /></svg>
+          </span>
+        ) : null}
       </span>
       <span className="min-w-0 flex-1">
         <span className="flex min-w-0 items-center gap-1.5 text-[12.5px] font-semibold leading-5 text-[#1a201c]">
@@ -212,6 +226,14 @@ function PostingStrip({ row, posting, onOpen, className }: { row: Row; posting?:
             {chips.map((chip) => (
               <span key={chip.label} className={cx("rounded-full px-2 py-px text-[10.5px] font-medium tabular-nums", chip.tone)}>{chip.label}</span>
             ))}
+          </span>
+        ) : posting?.relink && posting.state === "setup" ? (
+          <span className="mt-1 flex min-w-0 flex-wrap items-center gap-1">
+            <span className="rounded-full bg-[#e7f3ea] px-2 py-px text-[10.5px] font-medium text-[#24613a]">Approval kept</span>
+            <span className={cx("max-w-full truncate rounded-full px-2 py-px text-[10.5px] font-medium", posting.relink.blocked ? "bg-[#fbe9e6] text-[#9a3b2f]" : "bg-white text-[#4b544e] ring-1 ring-[#e3e7e2]")}>
+              @{posting.relink.handle} {posting.relink.blocked ? "blocked" : posting.relink.removals > 1 ? `removed ${posting.relink.removals}×` : "removed"}
+            </span>
+            <span className="hidden min-w-0 truncate text-[11px] text-[#6b746e] @min-[30rem]:inline">· Use a {posting.relink.blocked || posting.relink.removals > 1 ? "fresh" : "new"} account, only for gig content</span>
           </span>
         ) : summary.next ? (
           <span className="block truncate text-[11.5px] leading-4 text-[#6b746e]">Next: {summary.next}</span>
@@ -516,8 +538,12 @@ export default function DashboardJobsView({
     if (active) {
       if (!isHiredPostingJob(active)) return { row: active, eyebrow: "Up next", title: "Continue your job" };
       const posting = postingByGigId?.get(String(active.gigId));
-      const title = !posting || posting.state === "checking" ? "You're approved. Start posting" : posting.state === "linked" ? (posting.submitted ? "Keep posting reels" : "Post your first reel") : posting.state === "fix" || posting.state === "changes" ? "Fix your linked account" : "Link your account to start posting";
-      return { row: active, eyebrow: "Approved · posting", title };
+      const relink = posting?.relink;
+      const title = !posting || posting.state === "checking" ? "You're approved. Start posting"
+        : posting.state === "linked" ? (posting.submitted ? "Keep posting reels" : "Post your first reel")
+          : relink ? (posting.state === "setup" ? `Link a ${relink.blocked || relink.removals > 1 ? "fresh" : "new"} account to keep earning` : posting.state === "changes" ? "Update your new account" : "Your new account is with the team")
+            : posting.state === "fix" || posting.state === "changes" ? "Fix your linked account" : "Link your account to start posting";
+      return { row: active, eyebrow: relink && posting?.state !== "linked" ? "Approved · replacing account" : "Approved · posting", title };
     }
     const submitted = newest(sourceRows.filter((row) => row.group === "submitted"));
     if (submitted) return { row: submitted, eyebrow: "Submitted for review", title: "Your work is being reviewed" };
