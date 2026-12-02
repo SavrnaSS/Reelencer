@@ -218,7 +218,7 @@ export default function ApplicationDetail({
               onReveal={account.onReveal}
               onCheck={account.onCheck}
               onRequestChanges={account.onRequestChanges}
-              relink={removedPrimary && account.onApproveRelink ? { previousHandle: removedPrimary.handle, onApprove: account.onApproveRelink } : undefined}
+              relink={removedPrimary ? { previousHandle: removedPrimary.handle } : undefined}
             />
           ) : null}
 

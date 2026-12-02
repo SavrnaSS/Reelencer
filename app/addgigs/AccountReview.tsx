@@ -63,8 +63,8 @@ export default function AccountReview({
   /** Re-reads the bio for the code now (no cooldown for the team). */
   onCheck: () => Promise<void>;
   onRequestChanges: (note: string) => Promise<void>;
-  /** Approved application whose gig account the team removed: the creator links a fresh one, approved here. */
-  relink?: { previousHandle: string; onApprove: () => Promise<void> };
+  /** Approved application whose gig account the team removed: the fresh one is decided in the decision panel. */
+  relink?: { previousHandle: string };
 }) {
   const { copied, copy } = useCopy();
   const [password, setPassword] = useState<string | null>(null);
@@ -79,25 +79,11 @@ export default function AccountReview({
   const [note, setNote] = useState("");
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
-  const [approving, setApproving] = useState(false);
-  const [approveError, setApproveError] = useState<string | null>(null);
-  const approveRelink = async () => {
-    if (!relink || approving) return;
-    setApproving(true);
-    setApproveError(null);
-    try {
-      await relink.onApprove();
-    } catch (error) {
-      setApproveError(error instanceof Error ? error.message : "Couldn't approve the account.");
-    } finally {
-      setApproving(false);
-    }
-  };
   const relinkBanner = relink ? (
     <p className="mt-2 flex items-start gap-2 rounded-[12px] border border-[#ecdcb4] bg-[#fff8e8] px-3.5 py-2.5 text-[12.5px] leading-5 text-[#6b4a05]">
       <Icon d={ICONS.alert} className="mt-0.5 h-4 w-4 shrink-0" />
       <span>
-        <span className="font-semibold">Replacing @{relink.previousHandle}</span>, which the team removed. Review this account like a new application: approve it once every check passes, or reject it from the decision panel.
+        <span className="font-semibold">Replacing @{relink.previousHandle}</span>, which the team removed. Review it like a new application, then approve or reject it in the decision panel.
       </span>
     </p>
   ) : null;
@@ -182,7 +168,7 @@ export default function AccountReview({
   const checksDone = ticked.filter(Boolean).length;
 
   return (
-    <section aria-label={`${platformLabel} account`}>
+    <section aria-label={`${platformLabel} account`} className="@container">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <SectionLabel>{platformLabel} account</SectionLabel>
         <div className="flex items-center gap-2 text-[11.5px] text-[#7a827c]">
@@ -200,7 +186,7 @@ export default function AccountReview({
         <dl className="divide-y divide-[#eef0ec]">
           {rows.map((row) => (
             <div key={row.key} className="flex min-w-0 items-center gap-2 px-3.5 py-2">
-              <dt className="w-24 shrink-0 text-[12px] text-[#7a827c] sm:w-28">{row.label}</dt>
+              <dt className="w-24 shrink-0 text-[12px] text-[#7a827c] @md:w-28">{row.label}</dt>
               <dd className={`min-w-0 flex-1 truncate text-[13px] font-semibold text-[#1a201c] ${row.mono ? "tabular-nums" : ""}`}>
                 {row.href ? (
                   <a href={row.href} target="_blank" rel="noreferrer" className="inline-flex max-w-full items-center gap-1 text-[#2b5d4a] underline-offset-2 hover:underline">
@@ -217,7 +203,7 @@ export default function AccountReview({
             </div>
           ))}
           <div className="flex min-w-0 flex-wrap items-center gap-2 px-3.5 py-2">
-            <dt className="w-24 shrink-0 text-[12px] text-[#7a827c] sm:w-28">Bio code</dt>
+            <dt className="w-24 shrink-0 text-[12px] text-[#7a827c] @md:w-28">Bio code</dt>
             <dd className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
               {setup.verifyCode ? <span className="font-mono text-[13px] font-semibold tracking-[0.06em] text-[#1a201c]">{setup.verifyCode}</span> : <span className="text-[12.5px] text-[#8a928c]">Not sent with this submission</span>}
               {ownership ? <StatusChip label={ownership.label} tone={ownership.tone} /> : null}
@@ -228,7 +214,7 @@ export default function AccountReview({
                   <Icon d={copied === "code" ? ICONS.check : ICONS.copy} className={`h-4 w-4 ${copied === "code" ? "text-[#2e7d4f]" : ""}`} />
                 </button>
                 {setup.ownership !== "manual" ? (
-                  <button type="button" className={btnGhost} disabled={checking} onClick={() => void checkBio()}>
+                  <button type="button" className={`${btnGhost} whitespace-nowrap`} disabled={checking} onClick={() => void checkBio()}>
                     {checking ? <Spinner className="border-[#1a201c]/20 border-t-[#1a201c]" /> : <Icon d={ICONS.refresh} />}
                     {checking ? "Reading…" : decided || setup.status === "Verified" ? "Refresh bio" : "Check bio now"}
                   </button>
@@ -238,7 +224,7 @@ export default function AccountReview({
           </div>
           {setup.biography !== undefined ? (
             <div className="flex min-w-0 flex-wrap items-start gap-x-2 gap-y-1 px-3.5 py-2.5">
-              <dt className="w-24 shrink-0 text-[12px] text-[#7a827c] sm:w-28">Bio read</dt>
+              <dt className="w-24 shrink-0 text-[12px] text-[#7a827c] @md:w-28">Bio read</dt>
               <dd className="min-w-0 flex-1 basis-40 whitespace-pre-wrap break-words text-[12.5px] leading-5 text-[#4b544e]">
                 {setup.biography.trim() ? setup.biography : <span className="italic text-[#7a827c]">Bio is empty</span>}
               </dd>
@@ -259,13 +245,13 @@ export default function AccountReview({
           ) : null}
           {stats.length ? (
             <div className="flex min-w-0 items-center gap-2 px-3.5 py-2">
-              <dt className="w-24 shrink-0 text-[12px] text-[#7a827c] sm:w-28">Public profile</dt>
+              <dt className="w-24 shrink-0 text-[12px] text-[#7a827c] @md:w-28">Public profile</dt>
               <dd className="min-w-0 flex-1 truncate text-[13px] font-semibold tabular-nums text-[#1a201c]">{stats.join(" · ")}</dd>
             </div>
           ) : null}
           {setup.hasPassword ? (
           <div className="flex min-w-0 items-center gap-2 px-3.5 py-2">
-            <dt className="w-24 shrink-0 text-[12px] text-[#7a827c] sm:w-28">Password</dt>
+            <dt className="w-24 shrink-0 text-[12px] text-[#7a827c] @md:w-28">Password</dt>
             <dd className="min-w-0 flex-1 truncate font-mono text-[13px] font-semibold text-[#1a201c]">
               {!setup.hasPassword ? <span className="font-sans font-normal text-[#8a928c]">Not provided</span> : passwordVisible && passwordKnown ? password : "••••••••••"}
             </dd>
@@ -327,7 +313,8 @@ export default function AccountReview({
               {checksDone}/{CHECKS.length}
             </span>
           </div>
-          <div className="mt-2 grid gap-1.5 sm:grid-cols-3">
+          {/* Three across only when each label fits on two lines; otherwise a clean list. */}
+          <div className="mt-2 grid gap-1 @3xl:grid-cols-3 @3xl:gap-1.5">
             {CHECKS.map((label, index) => (
               <label key={label} className="flex cursor-pointer items-start gap-2 rounded-[8px] px-1 py-1 text-[12.5px] leading-5 text-[#3b443e] hover:bg-[#f1f3f0]">
                 <input
@@ -371,34 +358,29 @@ export default function AccountReview({
               placeholder="Be specific: the creator sees this note and gets an email."
             />
             {sendError ? <p className="mt-1.5 text-[12px] text-[#b42318]">{sendError}</p> : null}
-            <div className="mt-2 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
-              <button type="button" className={btnGhost} disabled={sending} onClick={() => setComposing(false)}>
+            <div className="mt-2 flex flex-col-reverse gap-2 @md:flex-row @md:justify-end">
+              <button type="button" className={`${btnGhost} whitespace-nowrap`} disabled={sending} onClick={() => setComposing(false)}>
                 Cancel
               </button>
-              <button type="button" className={btnPrimary} disabled={sending || !note.trim()} onClick={() => void sendChanges()}>
+              <button type="button" className={`${btnPrimary} whitespace-nowrap`} disabled={sending || !note.trim()} onClick={() => void sendChanges()}>
                 {sending ? <Spinner /> : <Icon d={ICONS.send} />}
                 Send to creator
               </button>
             </div>
           </div>
         ) : (
-          <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-            <p className="text-[12px] text-[#7a827c]">
-              {setup.status === "ChangesRequested" ? "The creator can resubmit. You'll see the new details here." : relink ? "Approving links it to the creator's dashboard and emails them." : "Approve in the decision panel once every check passes."}
-              {approveError ? <span role="alert" className="mt-1 block text-[#b42318]">{approveError}</span> : null}
+          <div className="mt-3 flex flex-col gap-2 @md:flex-row @md:items-center @md:justify-between @md:gap-4">
+            <p className="min-w-0 text-[12px] leading-5 text-[#7a827c]">
+              {setup.status === "ChangesRequested"
+                ? "The creator can resubmit. You'll see the new details here."
+                : relink
+                  ? "Approving links it to the creator's dashboard and emails them."
+                  : "Approve in the decision panel once every check passes."}
             </p>
-            <div className="flex flex-col gap-2 sm:flex-row">
-              <button type="button" className={`${btnGhost} w-full sm:w-auto`} onClick={() => setComposing(true)}>
-                <Icon d={ICONS.chat} />
-                {setup.status === "ChangesRequested" ? "Send another note" : "Request changes"}
-              </button>
-              {relink && setup.status === "Submitted" ? (
-                <button type="button" className={`${btnPrimary} w-full sm:w-auto`} disabled={approving} onClick={() => void approveRelink()}>
-                  {approving ? <Spinner /> : <Icon d={ICONS.check} />}
-                  Approve new account
-                </button>
-              ) : null}
-            </div>
+            <button type="button" className={`${btnGhost} w-full shrink-0 whitespace-nowrap @md:w-auto`} onClick={() => setComposing(true)}>
+              <Icon d={ICONS.chat} />
+              {setup.status === "ChangesRequested" ? "Send another note" : "Request changes"}
+            </button>
           </div>
         )
       ) : null}
