@@ -7,6 +7,7 @@ import { apiFetch as fetch } from "@/lib/api/client";
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { accountPlatformFor, isPlatformProfileUrl, payoutPhrase } from "@/lib/accountSetup";
 import type { SocialAccountsState } from "@/lib/useSocialAccounts";
+import { useNoticeSnooze } from "@/lib/useNoticeSnooze";
 import { trackingStartInput } from "@/lib/reelTracking";
 import {
   STALE_AFTER_DAYS,
@@ -186,6 +187,179 @@ function InsightCard({ item }: { item: Insight }) {
         <span className="mt-0.5 block text-[12.5px] leading-5 text-[#4b544e]">{emphasizeNumbers(item.text)}</span>
       </span>
     </li>
+  );
+}
+
+const VERIFICATION_CHECKS = [
+  { label: "View authenticity", hint: "Real viewers only", icon: "M2.5 10s2.7-5 7.5-5 7.5 5 7.5 5-2.7 5-7.5 5-7.5-5-7.5-5ZM10 12.2a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4Z" },
+  { label: "Engagement quality", hint: "Genuine interactions", icon: "M10 16.5s-6-3.6-6-8A3.4 3.4 0 0 1 10 6a3.4 3.4 0 0 1 6 2.5c0 4.4-6 8-6 8Z" },
+  { label: "Traffic validation", hint: "Trusted sources", icon: "M3 14.5l4.5-4.5 3 3L17 6.5M12.5 6.5H17V11" },
+  { label: "Fraud detection", hint: "Bot screening", icon: "M8.8 15.5a6.7 6.7 0 1 1 0-13.4 6.7 6.7 0 0 1 0 13.4ZM13.6 13.6 17.5 17.5" },
+] as const;
+
+/** Reminder that view counts settle over several days while Reelencer verifies them. */
+const COLLAPSE_MS = 280;
+const UNDO_MS = 8000;
+
+function ViewsVerificationNotice() {
+  const { ready, visible, hiddenUntil, dismiss, restore } = useNoticeSnooze("views-verification");
+  const [closing, setClosing] = useState(false);
+  const [undoOpen, setUndoOpen] = useState(false);
+
+  useEffect(() => {
+    if (!undoOpen) return;
+    const timer = window.setTimeout(() => setUndoOpen(false), UNDO_MS);
+    return () => window.clearTimeout(timer);
+  }, [undoOpen]);
+
+  useEffect(() => {
+    if (!closing) return;
+    const reduced = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const timer = window.setTimeout(() => {
+      dismiss();
+      setClosing(false);
+      setUndoOpen(true);
+    }, reduced ? 0 : COLLAPSE_MS);
+    return () => window.clearTimeout(timer);
+  }, [closing, dismiss]);
+
+  if (!ready) return null;
+
+  if (!visible) {
+    if (!undoOpen || !hiddenUntil) return null;
+    return (
+      <div
+        role="status"
+        className="mt-4 flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl border border-[#e3e8ec] bg-white px-3.5 py-2.5 text-[12px] text-[#4a5660] shadow-[0_1px_2px_rgba(16,24,40,0.04)] motion-safe:animate-[slideDown_220ms_ease-out]"
+      >
+        <span className="flex min-w-0 flex-1 items-center gap-2">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="h-3.5 w-3.5 shrink-0 text-[#2e7d4f]" aria-hidden="true">
+            <path d="m5 10.5 3.2 3.2L15 7" />
+          </svg>
+          <span className="min-w-0">
+            Verification notice hidden. It&apos;ll show again on{" "}
+            <strong className="font-semibold text-[#1f2f3b]">{hiddenUntil.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" })}</strong>.
+          </span>
+        </span>
+        <span className="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            onClick={() => {
+              restore();
+              setUndoOpen(false);
+            }}
+            className="h-8 rounded-lg px-2.5 text-[12px] font-semibold text-[#2f6690] transition hover:bg-[#eef5fb] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82b8]/40"
+          >
+            Undo
+          </button>
+          <button
+            type="button"
+            aria-label="Close message"
+            onClick={() => setUndoOpen(false)}
+            className="flex h-8 w-8 items-center justify-center rounded-lg text-[#7a8790] transition hover:bg-[#f1f4f6] hover:text-[#33414b] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82b8]/40"
+          >
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" className="h-3.5 w-3.5" aria-hidden="true">
+              <path d="M5.5 5.5l9 9M14.5 5.5l-9 9" />
+            </svg>
+          </button>
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className={cx(
+        "grid transition-[grid-template-rows,opacity,transform] duration-300 ease-out motion-reduce:transition-none",
+        closing ? "grid-rows-[0fr] -translate-y-1 opacity-0" : "grid-rows-[1fr] opacity-100"
+      )}
+    >
+    <div className="min-h-0 overflow-hidden">
+    <aside
+      aria-labelledby="views-verification-title"
+      className="@container/verify mt-4 overflow-hidden rounded-2xl border border-[#dde7ef] bg-white shadow-[0_1px_2px_rgba(16,24,40,0.04),0_4px_16px_-6px_rgba(47,102,144,0.12)]"
+    >
+      <div className="relative p-4 @[520px]/verify:p-5">
+        <div className="pointer-events-none absolute inset-x-0 top-0 h-24 bg-linear-to-b from-[#eef5fb] to-transparent" aria-hidden="true" />
+
+        <button
+          type="button"
+          onClick={() => setClosing(true)}
+          disabled={closing}
+          aria-label="Hide this notice for 7 days"
+          title="Hide for 7 days"
+          className="group absolute right-2.5 top-2.5 z-10 flex h-9 w-9 items-center justify-center rounded-full text-[#6b7a85] transition hover:bg-white hover:text-[#1f2f3b] hover:shadow-[0_1px_3px_rgba(16,24,40,0.12)] hover:ring-1 hover:ring-[#dde7ef] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#3b82b8]/50 active:scale-95 @[520px]/verify:right-3 @[520px]/verify:top-3"
+        >
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" className="h-4 w-4 transition-transform duration-200 group-hover:rotate-90 motion-reduce:transition-none" aria-hidden="true">
+            <path d="M5.5 5.5l9 9M14.5 5.5l-9 9" />
+          </svg>
+        </button>
+
+        <div className="relative flex items-start gap-3 pr-9">
+          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-linear-to-br from-[#3b82b8] to-[#24597f] text-white shadow-[0_4px_10px_-3px_rgba(36,89,127,0.5)]">
+            <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" className="h-5 w-5" aria-hidden="true">
+              <path d="M10 2.5 4 4.8v4.6c0 3.7 2.6 6.6 6 8.1 3.4-1.5 6-4.4 6-8.1V4.8L10 2.5Z" />
+              <path d="m7.4 10 1.8 1.8 3.5-3.6" />
+            </svg>
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+              <h4 id="views-verification-title" className="text-[14.5px] font-semibold leading-5 tracking-[-0.01em] text-[#14212b]">
+                Your views are being verified
+              </h4>
+              <span className="inline-flex items-center gap-1.5 rounded-full bg-white px-2 py-0.5 text-[10.5px] font-semibold text-[#2f6690] ring-1 ring-inset ring-[#cfe0ed]">
+                <span className="relative flex h-1.5 w-1.5" aria-hidden="true">
+                  <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[#3b82b8] opacity-60" />
+                  <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-[#3b82b8]" />
+                </span>
+                In progress
+              </span>
+            </div>
+            <p className="mt-1 text-[12.5px] leading-5 text-[#4a5660]">
+              Don&apos;t worry if your views are updating slowly. Statistics can take <strong className="font-semibold text-[#1f2f3b]">up to several days</strong> to
+              reflect accurately while Reelencer runs multiple levels of verification.
+            </p>
+          </div>
+        </div>
+
+        <ol className="relative mt-4 grid grid-cols-1 gap-2 @[340px]/verify:grid-cols-2 @[720px]/verify:grid-cols-4" aria-label="Verification checks">
+          {VERIFICATION_CHECKS.map((check, index) => (
+            <li key={check.label} className="flex min-w-0 items-center gap-2.5 rounded-xl border border-[#e6edf2] bg-[#f8fafc] p-2.5">
+              <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-white text-[#2f6690] ring-1 ring-inset ring-[#dde7ef]">
+                <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" className="h-4 w-4" aria-hidden="true">
+                  <path d={check.icon} />
+                </svg>
+              </span>
+              <span className="min-w-0">
+                <span className="block truncate text-[12.5px] font-semibold leading-4 text-[#1f2f3b]">{check.label}</span>
+                <span className="mt-0.5 block truncate text-[11px] leading-4 text-[#7a8790]">
+                  <span className="sr-only">Step {index + 1}: </span>
+                  {check.hint}
+                </span>
+              </span>
+            </li>
+          ))}
+        </ol>
+
+        <p className="relative mt-3 text-[11.5px] leading-[18px] text-[#7a8790]">
+          These quality checks ensure fair and transparent earnings for every creator.
+        </p>
+      </div>
+
+      <div className="flex items-start gap-2.5 border-t border-[#f3dcc0] bg-[#fff8ee] px-4 py-3 @[520px]/verify:px-5">
+        <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[#fbe7c8] text-[#9a5b0b]">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" className="h-3.5 w-3.5" aria-hidden="true">
+            <path d="M10 3 2.5 16.5h15L10 3ZM10 8.5v3.5M10 14.3v.01" />
+          </svg>
+        </span>
+        <p className="min-w-0 pt-0.5 text-[11.5px] leading-[18px] text-[#7a4b0c]">
+          <strong className="font-semibold">Zero tolerance:</strong> any use of bots, artificial engagement, or view manipulation is strictly prohibited and will
+          result in permanent account suspension.
+        </p>
+      </div>
+    </aside>
+    </div>
+    </div>
   );
 }
 
@@ -1128,6 +1302,8 @@ function AccountDetail({
         </div>
 
         {platform.id === "instagram" && account.sync?.available && account.status === "active" ? <p className="mt-2 text-[11px] text-[#8a928c]">Automatic checks run every 5 minutes, with longer waits when Instagram limits access. Discovered reels appear here for review. Submit a link to fetch a reel now.</p> : null}
+
+        {statsEnabled && account.status === "active" ? <ViewsVerificationNotice /> : null}
 
         {/* Toolbar: status filter · sort · view · submit */}
         {account.posts.length || (account.status === "active" && statsEnabled) ? (
