@@ -2,6 +2,7 @@
 
 import { apiFetch as fetch } from "@/lib/api/client";
 import React, { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import {
   DEFAULT_INVITE_DELAY_SECONDS,
   DELAY_PRESETS,
@@ -73,7 +74,9 @@ type BusyScript = { label: string; duration: number };
 type BusyFrame = { start: number; end: number; scripts: BusyScript[] };
 const busyFrames: BusyFrame[] = [];
 let busyObserver: PerformanceObserver | null = null;
-let lastPressAt = 0;
+// One press: the event's own time, when our handler ran, and when React had committed the editor.
+type Press = { at: number; handler: number; committed: number };
+let lastPress: Press | null = null;
 
 function scriptLabel(script: { invoker?: string; invokerType?: string; sourceFunctionName?: string; sourceURL?: string }) {
   const invoker = String(script.invoker || script.invokerType || "script");
@@ -109,9 +112,11 @@ function busyReport(from: number, to: number) {
 function useOpenTiming() {
   const [report, setReport] = useState<string | null>(null);
   useEffect(() => {
-    const pressedAt = lastPressAt;
-    lastPressAt = 0;
-    if (!pressedAt) return;
+    const press = lastPress;
+    lastPress = null;
+    if (!press) return;
+    const pressedAt = press.at;
+    const mountedAt = performance.now();
     let frame = 0;
     let timer = 0;
     // After the next paint: the moment the editor is actually on screen.
@@ -123,8 +128,11 @@ function useOpenTiming() {
         window.setTimeout(() => {
           const { busy, top } = busyReport(pressedAt, shownAt);
           const detail = top.map(([label, ms]) => `${label} ${ms} ms`).join(" · ");
-          console.info("[whatsapp-invite] Set up opened", { totalMs: total, busyMs: busy, scripts: top });
-          if (total >= 250) setReport(`Opened in ${(total / 1000).toFixed(2)} s${busy ? ` · browser busy ${busy} ms` : ""}${detail ? `: ${detail}` : ""}`);
+          const ms = (value: number) => `${Math.max(0, Math.round(value))} ms`;
+          // Stages: press → our handler ran → React committed → editor mounted → on screen.
+          const stages = `handler ${ms(press.handler - pressedAt)} · commit ${ms((press.committed || mountedAt) - press.handler)} · mount ${ms(mountedAt - (press.committed || press.handler))} · paint ${ms(shownAt - mountedAt)}`;
+          console.info("[whatsapp-invite] Set up opened", { totalMs: total, busyMs: busy, stages, scripts: top });
+          if (total >= 250) setReport(`Opened in ${(total / 1000).toFixed(2)} s (${stages})${busy ? ` · browser busy ${busy} ms` : ""}${detail ? `: ${detail}` : ""}`);
         }, 120);
       }, 0);
     });
@@ -444,8 +452,11 @@ const GigRow = memo(function GigRow({
             if (e.button !== 0 || editing) return;
             openedOnPress.current = true;
             // The event's own timestamp: when the press happened, including any wait before this handler ran.
-            lastPressAt = e.timeStamp;
-            onEdit(gig.id);
+            const press: Press = { at: e.timeStamp, handler: performance.now(), committed: 0 };
+            lastPress = press;
+            // Render and commit the editor right now, inside the press, instead of leaving it to React's scheduler.
+            flushSync(() => onEdit(gig.id));
+            press.committed = performance.now();
           }}
           onClick={(e) => {
             // The click that follows the opening press must not close it again.
@@ -453,8 +464,14 @@ const GigRow = memo(function GigRow({
               openedOnPress.current = false;
               return;
             }
-            if (!editing) lastPressAt = e.timeStamp;
-            onEdit(editing ? null : gig.id);
+            if (editing) {
+              onEdit(null);
+              return;
+            }
+            const press: Press = { at: e.timeStamp, handler: performance.now(), committed: 0 };
+            lastPress = press;
+            flushSync(() => onEdit(gig.id));
+            press.committed = performance.now();
           }}
           className={`${editing || config ? btnGhost : btnPrimary} h-8 shrink-0 touch-manipulation px-3 text-[12.5px] active:scale-[0.97]`}
           aria-expanded={editing}
