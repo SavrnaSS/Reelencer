@@ -383,3 +383,65 @@ export function payoutPhrase(payout?: string, payoutType?: string) {
 export const ACCOUNT_SETUP_ANCHOR = "account-setup";
 
 export const isContentPostingType = (gigType?: string) => String(gigType ?? "").trim().toLowerCase() === "content posting";
+
+/**
+ * A linked account the team permanently removed from this application, kept on the proposal so the creator sees why
+ * and can link a fresh one. `primary` is the account set up for the gig (removing it reopens the setup form); extra
+ * accounts approved through requests don't reopen it.
+ */
+export type RemovedAccountRecord = {
+  removalId: string;
+  handle: string;
+  platform: string;
+  /** lib/linkedAccountRemovalCopy.ts reason id. */
+  reason: string;
+  removedAt: string;
+  /** The handle can't be linked again. */
+  blockRelink: boolean;
+  primary: boolean;
+};
+
+/** Removals kept per application; older ones stay in the team's removal history. */
+export const REMOVED_ACCOUNTS_KEPT = 10;
+
+export function readRemovedAccounts(raw: unknown): RemovedAccountRecord[] {
+  if (!Array.isArray(raw)) return [];
+  return raw.flatMap((item): RemovedAccountRecord[] => {
+    if (!item || typeof item !== "object") return [];
+    const v = item as Record<string, unknown>;
+    if (typeof v.removalId !== "string" || typeof v.handle !== "string" || !v.handle) return [];
+    const removedAt = typeof v.removedAt === "string" && Number.isFinite(Date.parse(v.removedAt)) ? v.removedAt : new Date(0).toISOString();
+    return [{
+      removalId: v.removalId, handle: v.handle.replace(/^@+/, ""), platform: typeof v.platform === "string" ? v.platform : "",
+      reason: typeof v.reason === "string" ? v.reason : "other", removedAt, blockRelink: v.blockRelink !== false, primary: v.primary !== false,
+    }];
+  }).slice(-REMOVED_ACCOUNTS_KEPT);
+}
+
+const handleKey = (handle: string) => handle.trim().replace(/^@+/, "").toLowerCase();
+
+/**
+ * Approved application whose gig account the team removed: the setup reopens so the creator can link a fresh,
+ * dedicated account in the same way they linked the first one.
+ */
+export function needsRelink(application: { status?: unknown; proposal?: { accountSetup?: { status?: string } | null; removedAccounts?: unknown } | null }) {
+  if (String(application.status ?? "") !== "Accepted") return false;
+  if (application.proposal?.accountSetup?.status === "Verified") return false;
+  return readRemovedAccounts(application.proposal?.removedAccounts).some((removed) => removed.primary);
+}
+
+/** The most recent primary removal, the one the relink form explains. */
+export function latestPrimaryRemoval(raw: unknown) {
+  return readRemovedAccounts(raw).filter((removed) => removed.primary).at(-1) ?? null;
+}
+
+/** A removed, blocked handle the creator is trying to reuse (same platform). */
+export function blockedRemovedHandle(raw: unknown, handle: string, platformLabel: string) {
+  const key = handleKey(handle);
+  if (!key) return null;
+  return readRemovedAccounts(raw).find((removed) => removed.blockRelink && handleKey(removed.handle) === key
+    && (!removed.platform || !platformLabel || removed.platform.toLowerCase() === platformLabel.toLowerCase())) ?? null;
+}
+
+export const removedHandleMessage = (handle: string) =>
+  `@${handle.replace(/^@+/, "")} was permanently removed and can't be linked again. Use a different account, dedicated to this gig.`;

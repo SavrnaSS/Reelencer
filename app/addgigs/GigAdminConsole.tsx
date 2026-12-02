@@ -56,7 +56,7 @@ import {
 } from "@/lib/gigApplicationMode";
 import { GigSampleVideosField } from "./GigSampleVideosField";
 import { Field, FormSection, Segmented, SwitchRow, inputCls, textareaCls } from "./gigFormUi";
-import { accountPlatformFor, encodeAccountInstructions, parseAccountInstructions, type AccountSetupView } from "@/lib/accountSetup";
+import { accountPlatformFor, encodeAccountInstructions, parseAccountInstructions, type AccountSetupView, type RemovedAccountRecord } from "@/lib/accountSetup";
 import { NEW_CREATOR_HOLD_DAYS } from "@/lib/newCreatorHold";
 import { gigLogoUrl, withGigLogo } from "@/lib/gigLogo";
 import CompanyLogo from "@/app/dashboard/CompanyLogo";
@@ -121,6 +121,7 @@ type GigApplication = {
     reviewedAt?: string;
     /** Content Posting gigs: the creator's new account (redacted; reveal the password through the API). */
     accountSetup?: AccountSetupView;
+    removedAccounts?: RemovedAccountRecord[];
   };
   status: ApplicationStatus;
   appliedAt: string;
@@ -1919,6 +1920,26 @@ function GigAdminConsole({
                         writeLS(LS_KEYS.GIG_APPS, next);
                         return next;
                       });
+                    },
+                    onApproveRelink: async () => {
+                      const res = await fetch("/api/gig-applications/account-setup", {
+                        method: "PATCH",
+                        headers: { "Content-Type": "application/json" },
+                        body: JSON.stringify({ action: "approve_relink", applicationId: app.id }),
+                      });
+                      const payload = await res.json().catch(() => null);
+                      if (!res.ok) throw new Error(payload?.error || "Couldn't approve the account.");
+                      reads.abort("applications");
+                      setApps((prev) => {
+                        const next = prev.map((a) => (a.id === app.id ? { ...a, ...payload, status: payload.status ?? a.status } : a));
+                        writeLS(LS_KEYS.GIG_APPS, next);
+                        return next;
+                      });
+                      setApplicationNotice(
+                        payload?.mailStatus?.sent
+                          ? { tone: "success", text: `New account approved and linked. ${payload.mailStatus.recipient} was emailed.` }
+                          : { tone: "success", text: `New account approved and linked${payload?.mailStatus?.reason ? `, but the email wasn't sent: ${payload.mailStatus.reason}` : "."}` }
+                      );
                     },
                     onRequestChanges: async (note) => {
                       const res = await fetch("/api/gig-applications/account-setup", {

@@ -8,7 +8,11 @@ import {
   ACCOUNT_LIMITS,
   accountOwnershipDetail,
   accountPlatformFor,
+  blockedRemovedHandle,
   canReadBio,
+  latestPrimaryRemoval,
+  needsRelink,
+  removedHandleMessage,
   instructionLines,
   isPlatformProfileUrl,
   normalizeHandle,
@@ -18,7 +22,9 @@ import {
   validateAccountOwnership,
   type AccountOwnershipInput,
   type AccountSetupView,
+  type RemovedAccountRecord,
 } from "@/lib/accountSetup";
+import { removalHeadline } from "@/lib/linkedAccountRemovalCopy";
 import { formatCompact } from "@/lib/socialAnalytics";
 import { BIO_PREVIEW_DEBOUNCE_MS, BIO_PREVIEW_TIMEOUT_MS, bioCheckWithSignal, bioPreviewNextDelay, bioPreviewRetryAfter, submittedBioNextDelay } from "@/lib/bioPreviewSchedule";
 import { Button, Icon as UiIcon, Skeleton, buttonClassName, cx, formatRelative } from "./dashboardUi";
@@ -29,7 +35,7 @@ import PlatformGlyph from "./PlatformGlyph";
 // automatically (and re-read in the background until the code shows up); other platforms are checked by the team.
 
 type Gig = { id: string; title: string; company: string; platform: string; payout?: string; payoutType?: string; requirements: string[] };
-export type AccountSetupApplication = { id: string; status: string; proposal?: { accountSetup?: AccountSetupView } };
+export type AccountSetupApplication = { id: string; status: string; proposal?: { accountSetup?: AccountSetupView; removedAccounts?: RemovedAccountRecord[] } };
 
 const ENDPOINT = "/api/gig-applications/account-setup";
 /** Instagram's edit-profile page: opens the app on phones, so the creator lands straight on the bio. */
@@ -382,6 +388,46 @@ function CodeSlot({ code, error, onRetry, size }: { code: string | null; error: 
   return <Skeleton className={size === "lg" ? "h-11 w-40" : "h-9 w-36"} />;
 }
 
+/** Why the gig's previous account was removed, and what the new one has to be. Shown while a fresh account is set up. */
+function RelinkNotice({ removal, gigTitle, compact = false }: { removal: RemovedAccountRecord; gigTitle: string; compact?: boolean }) {
+  const when = new Date(removal.removedAt);
+  const date = Number.isNaN(when.getTime()) || when.getTime() === 0 ? null : when.toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  if (compact) {
+    return (
+      <p className="flex items-start gap-2 border-b border-[#ecdcb4] bg-[#fdf9ef] px-4 py-2.5 text-[12px] leading-5 text-[#6b4a05] @md:px-5">
+        <UiIcon.Shield className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+        <span>Replacing @{removal.handle}, which was removed{date ? ` on ${date}` : ""}. Your new account is reviewed before your reels are tracked again.</span>
+      </p>
+    );
+  }
+  const tips = [
+    "Use an account only for gig content: no personal posts, reposts or unrelated reels.",
+    "Follow the gig brief in every reel: topic, format, length, hook, caption, hashtags and tags.",
+    removal.blockRelink ? `@${removal.handle} can't be linked again, so it has to be a different account.` : `You can reuse @${removal.handle} only once it meets the gig norms.`,
+  ];
+  return (
+    <div role="note" className="mx-4 mt-4 overflow-hidden rounded-xl border border-[#ecdcb4] bg-[#fdf9ef] @md:mx-5">
+      <div className="flex items-start gap-2.5 px-3.5 py-3">
+        <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-white text-[#9a5b00] ring-1 ring-[#ecdcb4]">
+          <UiIcon.Shield className="h-3.5 w-3.5" />
+        </span>
+        <div className="min-w-0">
+          <p className="text-[13px] font-semibold leading-5 text-[#1a201c]">@{removal.handle} was removed from this gig{date ? ` on ${date}` : ""}</p>
+          <p className="mt-0.5 text-[12.5px] leading-5 text-[#5f4407]">{removalHeadline(removal.reason, removal.handle, gigTitle)} Your wallet, payouts and approval for this gig are unchanged.</p>
+        </div>
+      </div>
+      <ul className="space-y-1 border-t border-[#f1e5c6] bg-white/60 px-3.5 py-2.5">
+        {tips.map((tip) => (
+          <li key={tip} className="flex gap-2 text-[12.5px] leading-5 text-[#3b443e]">
+            <UiIcon.Check className="mt-1 h-3 w-3 shrink-0 text-[#2e7d4f]" />
+            {tip}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function Progress({ step }: { step: number }) {
   return (
     <ol className="flex items-start" aria-label="Verification progress">
@@ -431,7 +477,10 @@ export default function AccountSetupPanel({
   const adminSteps = useMemo(() => instructionLines(parseAccountInstructions(gig.requirements)), [gig.requirements]);
   const setup = application.proposal?.accountSetup;
   const pay = payoutPhrase(gig.payout, gig.payoutType);
-  const verified = setup?.status === "Verified" || application.status === "Accepted";
+  // The team removed the gig's account: an approved application sets up a fresh one, exactly like a new creator.
+  const relink = needsRelink(application);
+  const removal = relink ? latestPrimaryRemoval(application.proposal?.removedAccounts) : null;
+  const verified = setup?.status === "Verified" || (application.status === "Accepted" && !relink);
   const changesRequested = setup?.status === "ChangesRequested";
   const owned = ownershipProven(setup);
 
@@ -467,8 +516,11 @@ export default function AccountSetupPanel({
   const autoCheck = !verified && !formOpen && setup?.status === "Submitted" && readable && !owned;
   const { checking, checkMessage, recheck, activity: submittedActivity, retryAt: submittedRetryAt } = useSubmittedBioCheck(application.id, setup, autoCheck, onUpdated);
 
-  const errors = validateAccountOwnership(values, platform);
-  const visibleError = (key: keyof AccountOwnershipInput) => (touched[key] ? errors[key] : undefined);
+  // A removed, blocked handle is refused straight away, before any lookup or automatic send.
+  const reused = values.handle ? blockedRemovedHandle(application.proposal?.removedAccounts, normalizeHandle(values.handle, platform), platform.label) : null;
+  const baseErrors = validateAccountOwnership(values, platform);
+  const errors = reused ? { ...baseErrors, handle: removedHandleMessage(reused.handle) } : baseErrors;
+  const visibleError = (key: keyof AccountOwnershipInput) => (touched[key] || (key === "handle" && reused) ? errors[key] : undefined);
   // Entering the username is the confirmation (the consent line says so), so a valid one with a code is ready to send.
   const ready = Object.keys(errors).length === 0 && !!code;
   // Live lookup of the account while the form is open: steps tick off as the account and the code appear.
@@ -640,6 +692,8 @@ export default function AccountSetupPanel({
             {owned ? "Account sent and verified. It's now with the team." : readable ? "Account sent. Add your code to the bio to finish." : "Account sent. The team will confirm your code."}
           </div>
         ) : null}
+
+        {removal ? <RelinkNotice removal={removal} gigTitle={gig.title} compact /> : null}
 
         {/* Header: account, status and a small edit link */}
         <div className="flex items-start gap-3 p-4 @md:p-5">
@@ -1004,17 +1058,21 @@ export default function AccountSetupPanel({
         </span>
         <div className="min-w-0 flex-1">
           <h3 id={`${uid}-title`} className="text-[15.5px] font-semibold tracking-[-0.01em] text-[#1a201c]">
-            {changesRequested ? `Update your ${platform.label} account` : `Set up your ${platform.label} account`}
+            {changesRequested ? `Update your ${platform.label} account` : relink ? `Link a new ${platform.label} account` : `Set up your ${platform.label} account`}
           </h3>
           <p className="mt-0.5 text-[12.5px] leading-5 text-[#616a64]">
-            {pay ? (
+            {relink ? (
+              <>
+                Keep working on {gig.title} with an account dedicated to gig content.{pay ? <> You still earn <span className="font-semibold text-[#1f5131]">{pay}</span> once it&apos;s approved.</> : null}
+              </>
+            ) : pay ? (
               <>
                 Earn <span className="font-semibold text-[#1f5131]">{pay}</span> posting {gig.company}&apos;s reels from a new or existing account.
               </>
             ) : (
               `Post ${gig.company}'s reels from a new or existing account and get paid for approved posts.`
             )}{" "}
-            Takes about 5 minutes.
+            {relink ? "Same steps as your first account, about 5 minutes." : "Takes about 5 minutes."}
           </p>
         </div>
       </div>
@@ -1022,6 +1080,8 @@ export default function AccountSetupPanel({
       <div className="h-1 bg-[#eef1ed]" role="progressbar" aria-label="Setup progress" aria-valuemin={0} aria-valuemax={steps.length} aria-valuenow={steps.filter((step) => step.done).length}>
         <div className="h-full bg-[#2e7d4f] transition-[width] duration-500 ease-out" style={{ width: `${(steps.filter((step) => step.done).length / steps.length) * 100}%` }} />
       </div>
+
+      {removal && !changesRequested ? <RelinkNotice removal={removal} gigTitle={gig.title} /> : null}
 
       {changesRequested && setup?.reviewNote ? (
         <div role="alert" className="mx-4 mt-4 rounded-lg border border-[#f3cdc8] bg-[#fdf2f1] px-3.5 py-3 @md:mx-5">

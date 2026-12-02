@@ -1,0 +1,143 @@
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import { accountPlatformFor, type RemovedAccountRecord } from "@/lib/accountSetup";
+import { removalHeadline } from "@/lib/linkedAccountRemovalCopy";
+import { Button, Icon as UiIcon, cx } from "./dashboardUi";
+import PlatformGlyph from "./PlatformGlyph";
+
+// Linked: what the creator sees after the team permanently removed one of their accounts. A banner explains it the
+// first time (dismissed per removal, remembered on this device), and while the gig still has no account a card offers
+// to link a fresh one from the gig page, the same way the first account was linked.
+
+export type RemovedAccountItem = RemovedAccountRecord & {
+  gigId: string;
+  gigTitle: string;
+  gigPlatform: string;
+  /** The gig's setup is open for a fresh account (the removed one was the gig's own account). */
+  relinkable: boolean;
+  /** A fresh account already sent for this gig, waiting on the team. */
+  pending?: { handle: string; changesRequested: boolean } | null;
+};
+
+const SEEN_PREFIX = "reelencer:removed-accounts-seen:v1:";
+
+function useSeenRemovals(userId: string | null) {
+  const key = userId ? `${SEEN_PREFIX}${userId.toLowerCase()}` : null;
+  const [seen, setSeen] = useState<Set<string> | null>(null);
+  useEffect(() => {
+    let next = new Set<string>();
+    try {
+      const raw = key ? JSON.parse(window.localStorage.getItem(key) ?? "[]") : [];
+      if (Array.isArray(raw)) next = new Set(raw.filter((id): id is string => typeof id === "string"));
+    } catch {
+      // unreadable storage: show the banner again
+    }
+    queueMicrotask(() => setSeen(next));
+  }, [key]);
+  const markSeen = useCallback((id: string) => {
+    setSeen((current) => {
+      const next = new Set(current ?? []);
+      next.add(id);
+      try {
+        if (key) window.localStorage.setItem(key, JSON.stringify([...next].slice(-50)));
+      } catch {
+        // private mode: dismissed for this visit only
+      }
+      return next;
+    });
+  }, [key]);
+  return { seen, markSeen };
+}
+
+const shortDate = (value: string) => {
+  const date = new Date(value);
+  return Number.isNaN(date.getTime()) || date.getTime() === 0 ? "" : date.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+};
+
+export default function RemovedAccountNotices({ items, userId, onRelink }: { items: RemovedAccountItem[]; userId: string | null; onRelink: (gigId: string) => void }) {
+  const { seen, markSeen } = useSeenRemovals(userId);
+  if (!items.length) return null;
+  // Newest first; the banner only for removals not dismissed yet (and never before storage was read).
+  const sorted = [...items].sort((a, b) => Date.parse(b.removedAt) - Date.parse(a.removedAt));
+  const banners = seen ? sorted.filter((item) => !seen.has(item.removalId)) : [];
+  // One relink card per gig that still needs an account.
+  const relinkCards = sorted.filter((item, index) => item.relinkable && sorted.findIndex((other) => other.relinkable && other.gigId === item.gigId) === index);
+
+  return (
+    <div className="space-y-3">
+      {banners.map((item) => (
+        <section key={item.removalId} role="status" aria-label={`@${item.handle} was removed`} className="overflow-hidden rounded-2xl border border-[#ecdcb4] bg-[#fdf9ef]">
+          <div className="flex items-start gap-3 px-4 py-3.5 sm:px-5">
+            <span className="mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white text-[#9a5b00] ring-1 ring-[#ecdcb4]">
+              <UiIcon.Shield className="h-4 w-4" />
+            </span>
+            <div className="min-w-0 flex-1">
+              <p className="text-[14px] font-semibold leading-5 text-[#1a201c]">
+                @{item.handle} was permanently removed{item.gigTitle ? ` from ${item.gigTitle}` : ""}
+              </p>
+              <p className="mt-0.5 text-[12.5px] leading-5 text-[#5f4407]">
+                {removalHeadline(item.reason, item.handle, item.gigTitle)}{" "}
+                Its reels are no longer tracked. Your wallet, past payouts and earnings claims aren&apos;t affected.
+              </p>
+              <p className="mt-1.5 text-[12px] leading-5 text-[#7a6a43]">
+                {shortDate(item.removedAt) ? `Removed ${shortDate(item.removedAt)}. ` : ""}
+                {item.blockRelink ? `@${item.handle} can't be linked again.` : `@${item.handle} can be linked again once it meets the gig norms.`}
+                {" "}Think it&apos;s a mistake? Contact Reelencer support within 7 days.
+              </p>
+              {item.relinkable && !item.pending ? (
+                <div className="mt-3 flex flex-wrap gap-2">
+                  <Button size="sm" variant="primary" onClick={() => { markSeen(item.removalId); onRelink(item.gigId); }}>
+                    Link a new account
+                  </Button>
+                  <Button size="sm" onClick={() => markSeen(item.removalId)}>Got it</Button>
+                </div>
+              ) : null}
+            </div>
+            <button type="button" onClick={() => markSeen(item.removalId)} aria-label="Dismiss" className="-mr-1 -mt-1 grid h-8 w-8 shrink-0 place-items-center rounded-lg text-[#7a6a43] transition hover:bg-[#f6ecd2] hover:text-[#1a201c]">
+              <UiIcon.Close className="h-4 w-4" />
+            </button>
+          </div>
+        </section>
+      ))}
+
+      {relinkCards.map((item) => {
+        const platform = accountPlatformFor(item.gigPlatform || item.platform);
+        const pending = item.pending;
+        return (
+          <section key={`relink-${item.gigId}`} aria-label={`Link a new account for ${item.gigTitle}`} className="flex flex-col gap-3 rounded-2xl border border-[#e3e5e1] bg-white p-4 sm:flex-row sm:items-center sm:p-5">
+            <span className={cx("flex h-11 w-11 shrink-0 items-center justify-center rounded-xl ring-1", pending ? "bg-[#f5f9fd] text-[#1f4a73] ring-[#d7e4f3]" : "bg-[#f1f3f0] text-[#1a201c] ring-[#e3e5e1]")}>
+              <PlatformGlyph platform={platform} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <h3 className="text-[14.5px] font-semibold text-[#1a201c]">
+                  {pending ? `@${pending.handle} is in review` : `Link a new ${platform.label} account`}
+                </h3>
+                <span className={cx("rounded-full px-2 py-0.5 text-[11px] font-semibold", pending ? pending.changesRequested ? "bg-[#fdf0d2] text-[#6b4a05]" : "bg-[#e0ecf8] text-[#1f4a73]" : "bg-[#eef1ed] text-[#2b5d4a]")}>
+                  {pending ? (pending.changesRequested ? "Changes requested" : "With the team") : "Approval kept"}
+                </span>
+              </div>
+              <p className="mt-0.5 text-[12.5px] leading-5 text-[#616a64]">
+                {pending
+                  ? pending.changesRequested
+                    ? `The team asked for a change before approving it for ${item.gigTitle}.`
+                    : `It replaces @${item.handle} on ${item.gigTitle}. Once approved, it shows here with its reels and earnings.`
+                  : `You're still approved for ${item.gigTitle}. Link an account dedicated to gig content to keep earning. @${item.handle} ${item.blockRelink ? "can't be reused" : "can be reused only once it meets the gig norms"}.`}
+              </p>
+            </div>
+            {!pending || pending.changesRequested ? (
+              <Button variant="primary" className="w-full shrink-0 sm:w-auto" onClick={() => onRelink(item.gigId)}>
+                {pending ? "Update account" : "Link account"}
+              </Button>
+            ) : (
+              <Button className="w-full shrink-0 sm:w-auto" onClick={() => onRelink(item.gigId)}>
+                View status
+              </Button>
+            )}
+          </section>
+        );
+      })}
+    </div>
+  );
+}

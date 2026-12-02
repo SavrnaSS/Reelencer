@@ -2,28 +2,26 @@
 
 import { useEffect, useId, useRef, useState } from "react";
 import { apiFetch as fetch } from "@/lib/api/client";
+import { REMOVAL_REASON_OPTIONS, findingsFor, removalNotice, type RemovalReasonId } from "@/lib/linkedAccountRemovalCopy";
 import { ICONS, Icon, Spinner, btnDanger, btnGhost, fieldClass, formatDateTime } from "./adminUi";
 
-// Permanently removing a linked account: an impact preview, a reason, an optional re-link block, and a second click
-// on the remove button to confirm. The database refuses while a claim is pending and always keeps payout history and wallet credits.
+// Permanently removing a linked account: an impact preview, a reason with its specific findings, a preview of the email
+// the creator gets, an optional re-link block, and a second click on the remove button to confirm. The database refuses while a claim is pending and always keeps payout history and wallet credits.
 
-type Reason = "off_brief" | "duplicate" | "fraud" | "creator_request" | "wrong_account" | "other";
-const REASONS: Array<{ id: Reason; label: string; hint: string }> = [
-  { id: "off_brief", label: "Not posting gig content", hint: "No gig reels after linking, or unrelated reels instead." },
-  { id: "duplicate", label: "Duplicate", hint: "The same account is linked twice." },
-  { id: "fraud", label: "Fake or fraud", hint: "Bought views, someone else's account, or misuse." },
-  { id: "wrong_account", label: "Wrong account", hint: "Linked by mistake to the wrong creator or gig." },
-  { id: "creator_request", label: "Creator asked", hint: "The creator wants it removed." },
-  { id: "other", label: "Other", hint: "Explain in the note." },
-];
+type Reason = RemovalReasonId;
+const REASONS = REMOVAL_REASON_OPTIONS;
 
 type Preview = {
-  accountId: string; handle: string; platform: string; status: string; workerCode: string; gigId: string; linkedAt: string;
+  accountId: string; handle: string; platform: string; status: string; workerCode: string; gigId: string; gigTitle: string; linkedAt: string;
   reels: number; measurements: number; checkIns: number; claims: number; pendingClaims: number;
   claimsCreditedINR: number; reelCreditsINR: number; otherAccounts: number; previouslyRemoved: number;
   approvedReels: number; rejectedReels: number; waitingReels: number; lastReelAt: string | null;
 };
-export type RemovalResult = { removalId: string; accountId: string; handle: string; reels: number; measurements: number; checkIns: number; claims: number; creditedINR: number; blockRelink: boolean };
+export type RemovalResult = {
+  removalId: string; accountId: string; handle: string; reels: number; measurements: number; checkIns: number; claims: number; creditedINR: number; blockRelink: boolean;
+  relinkOpened?: boolean;
+  email?: { sent: boolean; recipient?: string | null; reason?: string };
+};
 type Removed = {
   id: string; handle: string; platform: string; workerCode: string; gigId: string | null; reason: Reason; note: string; blockRelink: boolean;
   reels: number; claims: number; creditedINR: number; removedAt: string; unblockedAt: string | null;
@@ -72,8 +70,10 @@ export function RemoveAccountDialog({ accountId, handle, onClose, onRemoved }: {
   const [loadError, setLoadError] = useState<string | null>(null);
   // The usual case: linked, then no gig reels (or unrelated ones).
   const [reason, setReason] = useState<Reason | null>("off_brief");
+  const [findings, setFindings] = useState<string[]>([]);
   const [note, setNote] = useState("");
   const [blockRelink, setBlockRelink] = useState(true);
+  const [notifyCreator, setNotifyCreator] = useState(true);
   // First click arms the button, a second click within a few seconds removes. Still sends the previewed handle so the
   // database refuses if the account changed since the preview loaded.
   const [armed, setArmed] = useState(false);
@@ -83,15 +83,33 @@ export function RemoveAccountDialog({ accountId, handle, onClose, onRemoved }: {
   useEffect(() => {
     let alive = true;
     post<{ preview: Preview }>({ action: "removal_preview", accountId })
-      .then(({ preview: next }) => { if (alive) setPreview(next); })
+      .then(({ preview: next }) => {
+        if (!alive) return;
+        setPreview(next);
+        // Start from what the record already shows, so the email names a concrete finding.
+        setFindings(next.reels === 0 ? ["no_reels"] : next.approvedReels === 0 && next.rejectedReels > 0 ? ["brief"] : []);
+      })
       .catch((cause: Error) => { if (alive) setLoadError(cause.message); });
     return () => { alive = false; };
   }, [accountId]);
 
   const credited = preview ? preview.claimsCreditedINR + preview.reelCreditsINR : 0;
-  const noteRequired = reason === "other" || reason === "fraud";
+  // Fraud needs evidence: a picked finding or a note. "Other" always needs a note.
+  const noteRequired = reason === "other" || (reason === "fraud" && !findings.length);
   const blocked = !!preview && preview.pendingClaims > 0;
   const ready = !!preview && !blocked && !!reason && (!noteRequired || note.trim().length >= 5) && !busy;
+  const notice = preview && reason ? removalNotice({
+    handle: preview.handle, platform: preview.platform, gigTitle: preview.gigTitle || "this gig", reason, findings, blockRelink,
+    creditedINR: credited, reels: preview.reels, approvedReels: preview.approvedReels, rejectedReels: preview.rejectedReels, linkedAt: preview.linkedAt,
+  }) : null;
+
+  function pickReason(next: Reason) {
+    setReason(next);
+    if (next !== reason) setFindings(next === "off_brief" && preview?.reels === 0 ? ["no_reels"] : []);
+    if (next === "wrong_account") setBlockRelink(false);
+    else if (next === "fraud" || next === "duplicate" || next === "off_brief") setBlockRelink(true);
+  }
+  const toggleFinding = (id: string) => setFindings((current) => (current.includes(id) ? current.filter((f) => f !== id) : [...current, id]));
 
   useEffect(() => {
     if (!armed) return;
@@ -106,7 +124,7 @@ export function RemoveAccountDialog({ accountId, handle, onClose, onRemoved }: {
     setBusy(true);
     setError(null);
     try {
-      const { removed } = await post<{ removed: RemovalResult }>({ action: "remove_account", accountId, confirmHandle: preview.handle, reason, note: note.trim(), blockRelink });
+      const { removed } = await post<{ removed: RemovalResult }>({ action: "remove_account", accountId, confirmHandle: preview.handle, reason, findings, note: note.trim(), blockRelink, notifyCreator });
       onRemoved(removed);
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "The account couldn't be removed.");
@@ -151,7 +169,7 @@ export function RemoveAccountDialog({ accountId, handle, onClose, onRemoved }: {
               <ul className="mt-2 space-y-1 text-[13px] text-[#3b443e]">
                 <li><span className="font-semibold tabular-nums">{money(credited)}</span> already credited to the creator&apos;s wallet</li>
                 <li><span className="font-semibold tabular-nums">{count(preview.claims)}</span> earnings claim{preview.claims === 1 ? "" : "s"}, as history (shown as “@{preview.handle} (removed)”)</li>
-                <li>Payouts, the gig application and its login details</li>
+                <li>Payouts, and the creator&apos;s approval for the gig: they can link a new, dedicated account from the gig page</li>
                 <li>An audit record of this removal</li>
               </ul>
             </section>
@@ -169,7 +187,7 @@ export function RemoveAccountDialog({ accountId, handle, onClose, onRemoved }: {
               <legend className="text-[13px] font-semibold text-[#1a201c]">Why is it being removed?</legend>
               <div role="radiogroup" className="mt-2 grid gap-1.5 sm:grid-cols-2">
                 {REASONS.map((r) => (
-                  <button key={r.id} type="button" role="radio" aria-checked={reason === r.id} onClick={() => { setReason(r.id); if (r.id === "wrong_account") setBlockRelink(false); else if (r.id === "fraud" || r.id === "duplicate" || r.id === "off_brief") setBlockRelink(true); }}
+                  <button key={r.id} type="button" role="radio" aria-checked={reason === r.id} onClick={() => pickReason(r.id)}
                     className={`rounded-[10px] border px-3 py-2 text-left transition ${reason === r.id ? "border-[#1f2b24] bg-[#f4f6f3] shadow-[inset_0_0_0_1px_#1f2b24]" : "border-[#e1e4df] hover:border-[#c9cec7]"}`}>
                     <span className="block text-[13px] font-semibold text-[#1a201c]">{r.label}</span>
                     <span className="block text-[11.5px] leading-4 text-[#7a827c]">{r.hint}</span>
@@ -177,8 +195,26 @@ export function RemoveAccountDialog({ accountId, handle, onClose, onRemoved }: {
                 ))}
               </div>
             </div>
+            {findingsFor(reason).length ? (
+              <div>
+                <span id={`${titleId}-findings`} className="text-[13px] font-semibold text-[#1a201c]">What did you find?</span>
+                <span className="ml-1.5 text-[12px] text-[#7a827c]">Pick all that apply; the creator sees these.</span>
+                <div role="group" aria-labelledby={`${titleId}-findings`} className="mt-2 flex flex-wrap gap-1.5">
+                  {findingsFor(reason).map((f) => {
+                    const on = findings.includes(f.id);
+                    return (
+                      <button key={f.id} type="button" aria-pressed={on} onClick={() => toggleFinding(f.id)}
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12.5px] font-medium transition ${on ? "border-[#1f2b24] bg-[#1f2b24] text-white" : "border-[#d9ddd8] text-[#3b443e] hover:border-[#b9beb7]"}`}>
+                        {on ? <Icon d={ICONS.check} className="h-3.5 w-3.5" /> : null}{f.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
             <label className="block">
-              <span className="text-[13px] font-semibold text-[#1a201c]">Note {noteRequired ? "(required)" : "(optional)"}</span>
+              <span className="text-[13px] font-semibold text-[#1a201c]">Internal note {noteRequired ? "(required)" : "(optional)"}</span>
+              <span className="ml-1.5 text-[12px] text-[#7a827c]">Only the team sees this.</span>
               <textarea value={note} onChange={(e) => setNote(e.target.value)} maxLength={500} rows={2} className={`${fieldClass} mt-1.5 min-h-[64px] py-2`} placeholder={reason === "fraud" ? "What did you find? e.g. views bought on 12 Nov, flagged by the authenticity review" : reason === "off_brief" ? "Optional, e.g. posted travel vlogs instead of the reaction video" : "Internal; kept with the removal record"} />
             </label>
             <label className="flex items-start gap-2.5 rounded-[12px] border border-[#e1e4df] px-3.5 py-3">
@@ -192,6 +228,7 @@ export function RemoveAccountDialog({ accountId, handle, onClose, onRemoved }: {
                 </span>
               </span>
             </label>
+            {notice ? <CreatorNotice notice={notice} notify={notifyCreator} onNotify={setNotifyCreator} /> : null}
           </fieldset>
 
           {error ? <p role="alert" className="rounded-lg bg-[#fdf0ef] px-3 py-2 text-[13px] text-[#b42318]">{error}</p> : null}
@@ -206,6 +243,46 @@ export function RemoveAccountDialog({ accountId, handle, onClose, onRemoved }: {
         </button>
       </footer>
     </Modal>
+  );
+}
+
+/** The email the creator gets: the reason, the findings and what to do to come back, exactly as it will be sent. */
+function CreatorNotice({ notice, notify, onNotify }: { notice: ReturnType<typeof removalNotice>; notify: boolean; onNotify: (next: boolean) => void }) {
+  const why = (notice.sections[0]?.value.split("\n") ?? []).filter((line) => line !== notice.headline);
+  return (
+    <section className="overflow-hidden rounded-[12px] border border-[#e1e4df]">
+      <label className="flex items-start gap-2.5 bg-[#f6f7f5] px-3.5 py-3">
+        <input type="checkbox" checked={notify} onChange={(e) => onNotify(e.target.checked)} className="mt-0.5 h-4 w-4 accent-[#1f2b24]" />
+        <span className="text-[13px] text-[#3b443e]">
+          <span className="font-semibold text-[#1a201c]">Email the creator about this removal</span>
+          <span className="block text-[12px] leading-4 text-[#7a827c]">Sent to the email on their Reelencer account once the account is removed.</span>
+        </span>
+      </label>
+      {notify ? (
+        <div className="space-y-2.5 border-t border-[#eef0ec] px-3.5 py-3 text-[12.5px] leading-[1.45] text-[#3b443e]">
+          <div className="flex flex-wrap items-baseline gap-x-2">
+            <span className="text-[11px] font-bold uppercase tracking-[0.08em] text-[#8a928c]">Subject</span>
+            <span className="font-semibold text-[#1a201c]">{notice.subject}</span>
+          </div>
+          <p className="rounded-[10px] border-l-[3px] border-[#b42318] bg-[#fdf6f5] px-3 py-2 font-medium text-[#1a201c]">{notice.headline}</p>
+          {why.length ? <ul className="space-y-1 pl-1">{why.map((line) => <li key={line}>{line}</li>)}</ul> : null}
+          {notice.steps.length ? (
+            <div>
+              <p className="text-[11px] font-bold uppercase tracking-[0.08em] text-[#8a928c]">{notice.stepsTitle}</p>
+              <ol className="mt-1 space-y-1">
+                {notice.steps.map((step, i) => (
+                  <li key={step.title} className="flex gap-2">
+                    <span className="mt-px grid h-[18px] w-[18px] shrink-0 place-items-center rounded-full bg-[#1f2b24] text-[10.5px] font-semibold text-white">{i + 1}</span>
+                    <span><span className="font-semibold text-[#1a201c]">{step.title}.</span> {step.body}</span>
+                  </li>
+                ))}
+              </ol>
+            </div>
+          ) : null}
+          <p className="text-[12px] text-[#7a827c]">It also covers what they keep (wallet credits, payouts) and how to appeal within 7 days. Your internal note isn&apos;t included.</p>
+        </div>
+      ) : null}
+    </section>
   );
 }
 

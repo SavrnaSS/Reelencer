@@ -53,6 +53,7 @@ export default function AccountReview({
   onReveal,
   onCheck,
   onRequestChanges,
+  relink,
 }: {
   setup?: AccountSetupView;
   platformLabel: string;
@@ -62,6 +63,8 @@ export default function AccountReview({
   /** Re-reads the bio for the code now (no cooldown for the team). */
   onCheck: () => Promise<void>;
   onRequestChanges: (note: string) => Promise<void>;
+  /** Approved application whose gig account the team removed: the creator links a fresh one, approved here. */
+  relink?: { previousHandle: string; onApprove: () => Promise<void> };
 }) {
   const { copied, copy } = useCopy();
   const [password, setPassword] = useState<string | null>(null);
@@ -76,6 +79,28 @@ export default function AccountReview({
   const [note, setNote] = useState("");
   const [sending, setSending] = useState(false);
   const [sendError, setSendError] = useState<string | null>(null);
+  const [approving, setApproving] = useState(false);
+  const [approveError, setApproveError] = useState<string | null>(null);
+  const approveRelink = async () => {
+    if (!relink || approving) return;
+    setApproving(true);
+    setApproveError(null);
+    try {
+      await relink.onApprove();
+    } catch (error) {
+      setApproveError(error instanceof Error ? error.message : "Couldn't approve the account.");
+    } finally {
+      setApproving(false);
+    }
+  };
+  const relinkBanner = relink ? (
+    <p className="mt-2 flex items-start gap-2 rounded-[12px] border border-[#ecdcb4] bg-[#fff8e8] px-3.5 py-2.5 text-[12.5px] leading-5 text-[#6b4a05]">
+      <Icon d={ICONS.alert} className="mt-0.5 h-4 w-4 shrink-0" />
+      <span>
+        <span className="font-semibold">Replacing @{relink.previousHandle}</span>, which the team removed. The application stays approved; approve the new account here once every check passes.
+      </span>
+    </p>
+  ) : null;
 
   if (!setup) {
     return (
@@ -84,8 +109,10 @@ export default function AccountReview({
         <div className="mt-2 flex items-start gap-3 rounded-[12px] border border-dashed border-[#e6cf9c] bg-[#fffaf0] px-3.5 py-3">
           <Icon d={ICONS.clock} className="mt-0.5 h-4 w-4 shrink-0 text-[#9a5b00]" />
           <div className="text-[13px] leading-5 text-[#5f4a1c]">
-            <div className="font-semibold text-[#4a3a12]">Waiting for the creator to set up the account</div>
-            They&apos;ve been asked to create a fresh {platformLabel} account and add their verification code to its bio. Approval unlocks once it arrives.
+            <div className="font-semibold text-[#4a3a12]">{relink ? "Waiting for the creator to link a new account" : "Waiting for the creator to set up the account"}</div>
+            {relink
+              ? `@${relink.previousHandle} was removed. The creator's gig page asks for a fresh, dedicated ${platformLabel} account with their verification code in its bio.`
+              : `They've been asked to create a fresh ${platformLabel} account and add their verification code to its bio. Approval unlocks once it arrives.`}
           </div>
         </div>
       </section>
@@ -166,6 +193,8 @@ export default function AccountReview({
           <StatusChip label={status.label} tone={status.tone} />
         </div>
       </div>
+
+      {relinkBanner}
 
       <div className="mt-2 overflow-hidden rounded-[14px] border border-[#e3e5e1]">
         <dl className="divide-y divide-[#eef0ec]">
@@ -355,12 +384,21 @@ export default function AccountReview({
         ) : (
           <div className="mt-3 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
             <p className="text-[12px] text-[#7a827c]">
-              {setup.status === "ChangesRequested" ? "The creator can resubmit. You'll see the new details here." : "Approve in the decision panel once every check passes."}
+              {setup.status === "ChangesRequested" ? "The creator can resubmit. You'll see the new details here." : relink ? "Approving links it to the creator's dashboard and emails them." : "Approve in the decision panel once every check passes."}
+              {approveError ? <span role="alert" className="mt-1 block text-[#b42318]">{approveError}</span> : null}
             </p>
-            <button type="button" className={`${btnGhost} w-full sm:w-auto`} onClick={() => setComposing(true)}>
-              <Icon d={ICONS.chat} />
-              {setup.status === "ChangesRequested" ? "Send another note" : "Request changes"}
-            </button>
+            <div className="flex flex-col gap-2 sm:flex-row">
+              <button type="button" className={`${btnGhost} w-full sm:w-auto`} onClick={() => setComposing(true)}>
+                <Icon d={ICONS.chat} />
+                {setup.status === "ChangesRequested" ? "Send another note" : "Request changes"}
+              </button>
+              {relink && setup.status === "Submitted" ? (
+                <button type="button" className={`${btnPrimary} w-full sm:w-auto`} disabled={approving} onClick={() => void approveRelink()}>
+                  {approving ? <Spinner /> : <Icon d={ICONS.check} />}
+                  Approve new account
+                </button>
+              ) : null}
+            </div>
           </div>
         )
       ) : null}

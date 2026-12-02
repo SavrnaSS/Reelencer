@@ -17,7 +17,7 @@ import {
   formatRelative,
 } from "./adminUi";
 import AccountReview from "./AccountReview";
-import type { AccountSetupView } from "@/lib/accountSetup";
+import { latestPrimaryRemoval, needsRelink, type AccountSetupView, type RemovedAccountRecord } from "@/lib/accountSetup";
 
 export type ReviewDraft = {
   adminNote: string;
@@ -49,6 +49,7 @@ export type ApplicationDetailApp = {
     groupJoinedConfirmedAt?: string;
     reviewedAt?: string;
     accountSetup?: AccountSetupView;
+    removedAccounts?: RemovedAccountRecord[];
   };
 };
 
@@ -73,6 +74,8 @@ type Props = {
     onReveal: () => Promise<string>;
     onCheck: () => Promise<void>;
     onRequestChanges: (note: string) => Promise<void>;
+    /** Approves the fresh account linked after the gig's previous account was removed. */
+    onApproveRelink?: () => Promise<void>;
   };
 };
 
@@ -123,6 +126,7 @@ export default function ApplicationDetail({
   };
 
   const setup = p.accountSetup;
+  const removedPrimary = account && needsRelink(app) ? latestPrimaryRemoval(p.removedAccounts) : null;
   // Content Posting: nothing to approve until the creator has sent the account they'll post from.
   const approveLocked = !!account && !setup && app.status !== "Accepted";
   const approveLabel = app.status === "Accepted" ? "Approved" : account && setup && setup.status !== "Verified" ? "Verify & approve" : "Approve";
@@ -178,10 +182,11 @@ export default function ApplicationDetail({
             <AccountReview
               setup={setup}
               platformLabel={account.platformLabel}
-              decided={app.status === "Accepted" || app.status === "Rejected"}
+              decided={(app.status === "Accepted" && !removedPrimary) || app.status === "Rejected"}
               onReveal={account.onReveal}
               onCheck={account.onCheck}
               onRequestChanges={account.onRequestChanges}
+              relink={removedPrimary && account.onApproveRelink ? { previousHandle: removedPrimary.handle, onApprove: account.onApproveRelink } : undefined}
             />
           ) : null}
 

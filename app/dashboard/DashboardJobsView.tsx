@@ -57,6 +57,8 @@ type JobsApplication = { id: string; gigId: string; status: string; appliedAt: s
 export type JobPosting = {
   state: "checking" | "setup" | "verifying" | "changes" | "fix" | "linked";
   handle?: string;
+  /** The team removed the gig's account; the setup is for a fresh one. */
+  relink?: boolean;
   submitted: number;
   approved: number;
   inReview: number;
@@ -135,7 +137,9 @@ const plural = (count: number, word: string) => `${count} ${word}${count === 1 ?
 function postingSummary(posting: JobPosting | undefined, platform: string) {
   const at = posting?.handle ? `@${posting.handle}` : `your ${platform} account`;
   if (!posting || posting.state === "checking") return { tone: "wait" as const, text: "Checking your linked account…", next: "" };
-  if (posting.state === "setup") return { tone: "todo" as const, text: `Set up your ${platform} account`, next: "Link it to start posting" };
+  if (posting.state === "setup") return posting.relink
+    ? { tone: "todo" as const, text: `Link a new ${platform} account`, next: "Your previous account was removed" }
+    : { tone: "todo" as const, text: `Set up your ${platform} account`, next: "Link it to start posting" };
   if (posting.state === "verifying") return { tone: "wait" as const, text: `${at} · verifying it's yours`, next: "Add your code to the bio" };
   if (posting.state === "changes") return { tone: "bad" as const, text: `${at} needs changes`, next: "See the team's note" };
   if (posting.state === "fix") return { tone: "bad" as const, text: `${at} couldn't be found`, next: "Verify the account again" };

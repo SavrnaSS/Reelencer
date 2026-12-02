@@ -98,8 +98,12 @@ async function linkMissing(sb: Sb, aliases: string[]) {
   const { data: linked, error: linkedError } = await sb.from("linked_social_accounts").select("application_id").in("application_id", verified.map((v) => String(v.row.id)));
   databaseError(linkedError);
   const have = new Set((linked ?? []).map((r) => String(r.application_id)));
+  // A setup the team removed (and the removal record didn't clear) must never be linked back here, blocked or not.
+  const { data: removals } = await sb.from("removed_social_accounts").select("gig_id,handle_key").in("worker_code", aliases);
+  const removed = new Set((removals ?? []).map((r) => `${String(r.gig_id ?? "")}|${String(r.handle_key ?? "")}`));
   for (const item of verified) {
     if (have.has(String(item.row.id)) || !item.setup) continue;
+    if (removed.has(`${String(item.row.gig_id)}|${item.setup.handle.trim().replace(/^@+/, "").toLowerCase()}`)) continue;
     await linkSocialAccount(sb, { applicationId: String(item.row.id), gigId: String(item.row.gig_id), workerCode: String(item.row.worker_code), setup: item.setup });
   }
 }

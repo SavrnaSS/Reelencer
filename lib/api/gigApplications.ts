@@ -1,6 +1,6 @@
 import "server-only";
 import { findGigHref } from "@/lib/routes";
-import { isContentPostingType, readStoredAccountSetup, redactProposal, type StoredAccountSetup } from "@/lib/accountSetup";
+import { isContentPostingType, readStoredAccountSetup, redactProposal, type RemovedAccountRecord, type StoredAccountSetup } from "@/lib/accountSetup";
 import { ApiError, databaseError } from "@/lib/api/errors";
 import { linkSocialAccount } from "@/lib/api/socialLink";
 import { firstName, renderBrandEmail, type EmailIllustration, type EmailTone } from "@/lib/email/brandEmail";
@@ -39,6 +39,10 @@ export type ProposalPayload = {
   reviewedAt?: string;
   /** Content Posting gigs: the account the creator made. Server-owned (see lib/api/accountSetup.ts). */
   accountSetup?: StoredAccountSetup;
+  /** Accounts the team permanently removed from this application (lib/accountSetup.ts RemovedAccountRecord). */
+  removedAccounts?: RemovedAccountRecord[];
+  /** Last reminder to link a replacement account (one a day at most). */
+  relinkRemindedAt?: string;
 };
 
 type EncodedWorkerPayload = {
@@ -339,6 +343,13 @@ export async function applyApplicationUpdate(actor: ApplicationActor, id: string
     const storedSetup = readStoredAccountSetup(decodeWorkerName(prevRow.worker_name).proposal?.accountSetup);
     const proposal: ProposalPayload = { ...updates.proposal };
     delete proposal.accountSetup;
+    // Removal records are server-owned too: keep the stored list, whatever the browser sent back.
+    const storedRemoved = decodeWorkerName(prevRow.worker_name).proposal?.removedAccounts;
+    delete proposal.removedAccounts;
+    if (storedRemoved?.length) proposal.removedAccounts = storedRemoved;
+    const storedReminder = decodeWorkerName(prevRow.worker_name).proposal?.relinkRemindedAt;
+    delete proposal.relinkRemindedAt;
+    if (storedReminder) proposal.relinkRemindedAt = storedReminder;
     if (updates.status === "Accepted" && prevRow.status !== "Accepted") {
       const { data: gig, error: gigError } = await sb.from("gigs").select("gig_type").eq("id", String(prevRow.gig_id)).maybeSingle();
       databaseError(gigError);

@@ -66,7 +66,7 @@ import {
   FEEDBACK_MIN_MESSAGE_LENGTH,
   type FeedbackCategory,
 } from "@/lib/feedback";
-import { ACCOUNT_SETUP_ANCHOR, accountPlatformFor, payoutPhrase, type AccountSetupView } from "@/lib/accountSetup";
+import { ACCOUNT_SETUP_ANCHOR, accountPlatformFor, latestPrimaryRemoval, needsRelink, payoutPhrase, readRemovedAccounts, type AccountSetupView, type RemovedAccountRecord } from "@/lib/accountSetup";
 import { resolveGigApplicationMode, type GigApplicationMode } from "@/lib/gigApplicationMode";
 import { supabase } from "@/lib/supabaseClient";
 import CompanyLogo from "./CompanyLogo";
@@ -125,6 +125,8 @@ type ProposalPayload = {
   reviewedAt?: string;
   /** Content Posting gigs: the account the creator set up, verified by a code in its bio (no password). */
   accountSetup?: AccountSetupView;
+  /** Accounts the team permanently removed from this application; the latest gig account reopens the setup. */
+  removedAccounts?: RemovedAccountRecord[];
 };
 
 type GigApplication = {
@@ -4110,6 +4112,21 @@ export default function DashboardPage() {
   }, [normalizedAssignments]);
 
   const payoutSummary = useMemo(() => summarizePayoutBatches(payoutBatches), [payoutBatches]);
+  // Accounts the team permanently removed, newest last per application, for the Linked page's notices.
+  const removedAccountItems = useMemo(() => applications.flatMap((application) => {
+    const gigId = String(application.gigId ?? "");
+    const gig = gigById.get(gigId);
+    const records = readRemovedAccounts(application.proposal?.removedAccounts);
+    if (!records.length) return [];
+    const relink = needsRelink(application);
+    const latest = latestPrimaryRemoval(records);
+    const setup = application.proposal?.accountSetup;
+    const pending = relink && setup && setup.status !== "Verified" ? { handle: setup.handle, changesRequested: setup.status === "ChangesRequested" } : null;
+    return records.map((record) => ({
+      ...record, gigId, gigTitle: gig?.title ?? "", gigPlatform: gig?.platform ?? record.platform,
+      relinkable: relink && record.removalId === latest?.removalId, pending: record.removalId === latest?.removalId ? pending : null,
+    }));
+  }), [applications, gigById]);
   // Approved Content Posting jobs are tracked from their linked account: its state, the reels submitted and their pay.
   const jobPostingByGigId = useMemo(() => {
     const map = new Map<string, JobPosting>();
@@ -4136,7 +4153,7 @@ export default function DashboardPage() {
                 : setup
                   ? "verifying"
                   : "setup";
-      map.set(gigId, { state, handle: account?.handle || issue?.handle || setup?.handle || undefined, ...postingProgress(account ?? issue, payoutBatches) });
+      map.set(gigId, { state, handle: account?.handle || issue?.handle || setup?.handle || undefined, relink: !account && needsRelink(application), ...postingProgress(account ?? issue, payoutBatches) });
     });
     return map;
   }, [applications, gigById, linkedAccounts, payoutBatches, socialAccounts.load]);
@@ -5055,6 +5072,11 @@ export default function DashboardPage() {
     writeDashboardSectionToUrl(section, options);
     openDashboardDestination(section, options);
     if (typeof window !== "undefined") window.requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: "smooth" }));
+  };
+  // After a removal: open the gig and land on its account setup, which takes a fresh account like a new creator's.
+  const openRelinkSetup = (gigId: string) => {
+    navigateFromView("find", { gigId, intent: "details" });
+    window.requestAnimationFrame(() => window.requestAnimationFrame(() => revealAccountSetup()));
   };
   const openAccountSetupFromSuccess = (gigId: string) => {
     setDirectApplySuccess(null);
@@ -6013,6 +6035,10 @@ export default function DashboardPage() {
                                     const profileIssue = socialAccounts.load.state === "ready" ? socialAccounts.load.accountIssues?.find(matchesSelectedGig) ?? null : null;
                                     const needsProfileFix = !gigAccount && !!profileIssue;
                                     const linkedHandle = gigAccount?.handle ?? (!profileIssue && accountSetup?.status === "Verified" ? accountSetup.handle : null);
+                                    // The team removed the gig's account: a fresh one is set up in the panel above.
+                                    const relinking = !gigAccount && !!selectedGigApplication && needsRelink(selectedGigApplication);
+                                    const removedAccount = relinking ? latestPrimaryRemoval(selectedGigApplication?.proposal?.removedAccounts) : null;
+                                    const newAccountPending = relinking && accountSetup && accountSetup.status !== "Verified" ? accountSetup : null;
                                     const reelPay = gigAccount?.payoutPlan ? `${formatMoney(gigAccount.payoutPlan.baseINR)} per approved reel on your pay plan, plus more once a reel passes ${compactViews(gigAccount.payoutPlan.thresholdViews)} views` : payoutPhrase(selectedGig.payout, selectedGig.payoutType);
                                     const posting = postingProgress(gigAccount ?? profileIssue, payoutBatches);
                                     const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
@@ -6026,7 +6052,18 @@ export default function DashboardPage() {
                                         : []),
                                       ...(isContentPostingGig(selectedGig)
                                         ? [
-                                            {
+                                            relinking
+                                              ? {
+                                                  title: newAccountPending ? `New ${accountPlatformLabel} account in review` : `Link a new ${accountPlatformLabel} account`,
+                                                  body: newAccountPending
+                                                    ? newAccountPending.status === "ChangesRequested"
+                                                      ? `The team asked for a change to @${newAccountPending.handle}. Update it in Account setup above.`
+                                                      : `@${newAccountPending.handle} is with the team. You'll get an email once it's approved.`
+                                                    : `${removedAccount ? `@${removedAccount.handle} was removed. ` : ""}Link an account dedicated to this gig's content, the same way you linked your first one.`,
+                                                  done: false,
+                                                  action: newAccountPending && newAccountPending.status !== "ChangesRequested" ? undefined : { label: newAccountPending ? "Update account" : "Link account", onClick: () => revealAccountSetup() },
+                                                }
+                                              : {
                                               title: needsProfileFix ? `Verify your ${accountPlatformLabel} account` : `${accountPlatformLabel} account linked`,
                                               body: needsProfileFix ? "Your profile could not be found. Check your username and verify your account to link it again." : linkedHandle ? `@${linkedHandle}, verified` : "Your account is being linked to your profile.",
                                               done: !!linkedHandle,
@@ -6036,6 +6073,8 @@ export default function DashboardPage() {
                                               title: "Post reels and submit them",
                                               body: needsProfileFix
                                                 ? "Your submitted reels are saved. Verify your profile to continue posting."
+                                                : relinking
+                                                ? "Once your new account is approved, post the brief's reels on it and send each reel's link so it counts."
                                                 : posting.submitted
                                                 ? "Keep posting: every approved reel counts."
                                                 : earningsLoading
@@ -6050,7 +6089,7 @@ export default function DashboardPage() {
                                                     posting.rejected ? { label: `${posting.rejected} not accepted`, tone: "bad" } : null,
                                                   ].filter(Boolean) as StepStat[])
                                                 : undefined,
-                                              action: posting.submitted ? undefined : { label: `Open ${strings.nav.accounts}`, onClick: () => navigateFromView("accounts") },
+                                              action: posting.submitted || relinking ? undefined : { label: `Open ${strings.nav.accounts}`, onClick: () => navigateFromView("accounts") },
                                             },
                                             {
                                               title: posting.paid ? "Getting paid" : posting.earned || posting.inPayout ? "Earning from approved reels" : "Get paid for approved reels",
@@ -7156,7 +7195,7 @@ export default function DashboardPage() {
             <PageHeader title={copy.title} description={copy.description} />
           </DashboardReveal>
           <DashboardReveal delay={90} className="mt-5">
-            <SocialAccountsView state={socialAccounts} userId={profileUserId} onFindGigs={() => navigateFromView("find")} />
+            <SocialAccountsView state={socialAccounts} userId={profileUserId} onFindGigs={() => navigateFromView("find")} removed={removedAccountItems} onRelink={openRelinkSetup} />
           </DashboardReveal>
         </section>
       );

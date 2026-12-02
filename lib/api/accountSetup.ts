@@ -2,7 +2,12 @@ import "server-only";
 import { ACCOUNT_REQUEST_LIMITS, makeVerifyCode } from "@/lib/accountRequests";
 import {
   ACCOUNT_SETUP_ANCHOR,
+  REMOVED_ACCOUNTS_KEPT,
   accountOwnershipDetail,
+  blockedRemovedHandle,
+  needsRelink,
+  readRemovedAccounts,
+  removedHandleMessage,
   accountPlatformFor,
   canReadBio,
   isContentPostingType,
@@ -14,8 +19,10 @@ import {
   redactProposal,
   validateAccountOwnership,
   type AccountOwnershipInput,
+  type RemovedAccountRecord,
   type StoredAccountSetup,
 } from "@/lib/accountSetup";
+import { linkSocialAccount } from "@/lib/api/socialLink";
 import { ApiError, databaseError } from "@/lib/api/errors";
 import { localRateLimit } from "@/lib/api/rateLimit";
 import {
@@ -28,6 +35,7 @@ import {
   type ProposalPayload,
 } from "@/lib/api/gigApplications";
 import { readInstagramAccountOwnership } from "@/lib/api/accountOwnershipReader";
+import { emailBaseUrl } from "@/lib/email/send";
 import { decryptSecretText, deriveSecretBytes } from "@/lib/secretCrypto";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { classifySyncError, ProfileNotFoundError, SocialSyncError } from "@/lib/socialSyncSchedule";
@@ -47,7 +55,7 @@ const toApplication = (row: DbRecord) => ({
   decidedAt: row.decided_at ?? undefined,
 });
 
-async function loadApplication(id: string) {
+export async function loadApplication(id: string) {
   const sb = supabaseAdmin();
   const { data: row, error } = await sb.from("gig_applications").select("*").eq("id", id).maybeSingle();
   databaseError(error);
@@ -58,7 +66,7 @@ async function loadApplication(id: string) {
   return { sb, row: row as DbRecord, gig: gig as DbRecord };
 }
 
-async function writeProposal(sb: ReturnType<typeof supabaseAdmin>, actorId: string, row: DbRecord, proposal: ProposalPayload) {
+export async function writeProposal(sb: ReturnType<typeof supabaseAdmin>, actorId: string, row: DbRecord, proposal: ProposalPayload) {
   const previous = decodeWorkerName(row.worker_name);
   const encoded = encodeWorkerName(previous.workerName, proposal, { workerEmail: previous.workerEmail, workerUserId: previous.workerUserId });
   // Same transactional function as every other application change: it re-checks ownership and that nothing changed.
@@ -67,7 +75,7 @@ async function writeProposal(sb: ReturnType<typeof supabaseAdmin>, actorId: stri
   return data as DbRecord;
 }
 
-async function notify(sb: ReturnType<typeof supabaseAdmin>, row: DbRecord, config: Parameters<typeof sendLifecycleNotification>[2]): Promise<MailStatus> {
+export async function notify(sb: ReturnType<typeof supabaseAdmin>, row: DbRecord, config: Parameters<typeof sendLifecycleNotification>[2]): Promise<MailStatus> {
   try {
     const { to, context } = await resolveNotificationContext(sb, row);
     return await sendLifecycleNotification(to, context, config);
@@ -296,13 +304,17 @@ export async function submitAccountSetup(actor: { userId: string; aliases: strin
   if (row.status === "Rejected") throw new ApiError(409, "This application is closed.");
   const decoded = decodeWorkerName(row.worker_name);
   const previous = readStoredAccountSetup(decoded.proposal?.accountSetup);
-  if (previous?.status === "Verified" || row.status === "Accepted") throw new ApiError(409, "This account has already been verified.");
+  // After the team removed the gig's account, an approved application takes a fresh one, the same way as before.
+  const relinking = needsRelink({ status: row.status, proposal: decoded.proposal });
+  if (previous?.status === "Verified" || (row.status === "Accepted" && !relinking)) throw new ApiError(409, "This account has already been verified.");
 
   const platform = accountPlatformFor(String(gig.platform ?? ""));
   const firstError = Object.values(validateAccountOwnership(input, platform))[0];
   if (firstError) throw new ApiError(400, firstError, "invalid_input");
 
   const handle = normalizeHandle(input.handle, platform);
+  if (blockedRemovedHandle(decoded.proposal?.removedAccounts, handle, platform.label) || (await isRemovedAndBlocked(sb, platform.label, handle)))
+    throw new ApiError(409, removedHandleMessage(handle), "account_removed");
   const verifyCode = accountVerifyCode(String(row.id));
   const now = new Date().toISOString();
   // Login details from an older password-based submission only stay with the same account.
@@ -370,7 +382,7 @@ export async function checkAccountOwnership(actor: { userId: string; aliases: st
   const previous = readStoredAccountSetup(decoded.proposal?.accountSetup);
   if (!previous) throw new ApiError(409, "Submit the account first.");
   // Creators stop checking after review; administrators can refresh evidence without reopening the decision.
-  const decided = previous.status === "Verified" || row.status === "Accepted" || row.status === "Rejected";
+  const decided = previous.status === "Verified" || (row.status === "Accepted" && !needsRelink({ status: row.status, proposal: decoded.proposal })) || row.status === "Rejected";
   if (!actor.isAdmin && decided) return { ...toApplication(row), mailStatus: null };
   const last = previous.checkedAt ? Date.parse(previous.checkedAt) : 0;
   const providerRetryAt = previous.ownershipRetryAt ? Date.parse(previous.ownershipRetryAt) : 0;
@@ -390,8 +402,9 @@ export async function requestAccountChanges(actor: { userId: string }, applicati
   const cleanNote = note.trim().slice(0, 1000);
   if (!cleanNote) throw new ApiError(400, "Tell the creator what to change.", "invalid_input");
   const { sb, row, gig } = await loadApplication(applicationId);
-  if (row.status === "Accepted" || row.status === "Rejected") throw new ApiError(409, "This application already has a decision.");
   const decoded = decodeWorkerName(row.worker_name);
+  const relinking = needsRelink({ status: row.status, proposal: decoded.proposal });
+  if ((row.status === "Accepted" && !relinking) || row.status === "Rejected") throw new ApiError(409, "This application already has a decision.");
   const previous = readStoredAccountSetup(decoded.proposal?.accountSetup);
   if (!previous) throw new ApiError(409, "The creator hasn't submitted an account yet.");
   const now = new Date().toISOString();
@@ -426,4 +439,83 @@ export async function revealAccountPassword(actor: { userId: string }, applicati
   // Best effort: a missing audit table must not block the review.
   await sb.from("audit_events").insert({ actor_id: actor.userId, action: "account_setup_password_revealed", resource_id: String(row.id) }).then(() => undefined, () => undefined);
   return password;
+}
+
+/** Same comparable forms as the database (social_platform_key / social_handle_key in 202611280005). */
+const platformKey = (platform: string) => platform.trim().replace(/\s+/g, "").toLowerCase();
+const handleKey = (handle: string) => handle.trim().replace(/^@+/, "").toLowerCase();
+
+/** The team removed this handle and blocked it from coming back, from any creator or gig. */
+export async function isRemovedAndBlocked(sb: ReturnType<typeof supabaseAdmin>, platform: string, handle: string) {
+  const { data, error } = await sb.from("removed_social_accounts").select("id").eq("platform_key", platformKey(platform)).eq("handle_key", handleKey(handle)).eq("block_relink", true).limit(1);
+  // Before the removal migration there is nothing to block.
+  if (error) return false;
+  return (data ?? []).length > 0;
+}
+
+/**
+ * Called right after the team permanently removed a linked account. Records the removal on its application so the
+ * creator sees why, and when it was the gig's own account, clears the saved setup: the gig page then offers the same
+ * setup a new creator gets, for a fresh account. Without this the dashboard's self-healing link step would see a
+ * verified setup with no linked account and quietly link the removed handle again.
+ */
+export async function recordAccountRemoval(actorId: string, input: {
+  applicationId: string; requestKey: string; removalId: string; handle: string; platform: string; reason: string; blockRelink: boolean; removedAt?: string;
+}) {
+  const { sb, row } = await loadApplication(input.applicationId);
+  const decoded = decodeWorkerName(row.worker_name);
+  const proposal = decoded.proposal ?? {};
+  const setup = readStoredAccountSetup(proposal.accountSetup);
+  // The gig's own account: the primary link (no request key) whose handle the saved setup still names.
+  const primary = !input.requestKey && (!setup || handleKey(setup.handle) === handleKey(input.handle));
+  const record: RemovedAccountRecord = {
+    removalId: input.removalId, handle: input.handle.replace(/^@+/, ""), platform: input.platform, reason: input.reason,
+    removedAt: input.removedAt ?? new Date().toISOString(), blockRelink: input.blockRelink, primary,
+  };
+  const removedAccounts = [...readRemovedAccounts(proposal.removedAccounts).filter((r) => r.removalId !== record.removalId), record].slice(-REMOVED_ACCOUNTS_KEPT);
+  const next = { ...proposal, removedAccounts };
+  if (primary) delete next.accountSetup;
+  await writeProposal(sb, actorId, row, next);
+  return { relinkOpened: primary && String(row.status) === "Accepted" };
+}
+
+/**
+ * Admin approves the fresh account a creator linked after a removal. The application is already approved, so this is
+ * the account check alone: the setup becomes verified and the account is linked for tracking and pay.
+ */
+export async function approveRelinkedAccount(actor: { userId: string }, applicationId: string) {
+  const { sb, row, gig } = await loadApplication(applicationId);
+  const decoded = decodeWorkerName(row.worker_name);
+  if (!needsRelink({ status: row.status, proposal: decoded.proposal })) throw new ApiError(409, "This application isn't waiting for a new account.");
+  const previous = readStoredAccountSetup(decoded.proposal?.accountSetup);
+  if (!previous || previous.status !== "Submitted") throw new ApiError(409, previous ? "The creator still has changes to make." : "The creator hasn't linked a new account yet.");
+  if (await isRemovedAndBlocked(sb, previous.platform, previous.handle)) throw new ApiError(409, removedHandleMessage(previous.handle), "account_removed");
+  const now = new Date().toISOString();
+  const setup: StoredAccountSetup = { ...previous, status: "Verified", reviewedAt: now };
+  const data = await writeProposal(sb, actor.userId, row, { ...(decoded.proposal ?? {}), accountSetup: setup });
+  const linked = await linkSocialAccount(sb, { applicationId: String(row.id), gigId: String(row.gig_id), workerCode: String(row.worker_code), setup, actorId: actor.userId });
+  if (!linked) throw new ApiError(409, "The account was approved but couldn't be linked. Try again from Linked accounts.");
+  const company = String(gig.company ?? "").trim() || "the brand";
+  const pay = payoutPhrase(String(gig.payout ?? ""), String(gig.payout_type ?? ""));
+  const mailStatus = await notify(sb, data, {
+    eyebrow: "New Account Approved",
+    tone: "success",
+    illustration: "verified",
+    title: `@${setup.handle} is approved`,
+    preheader: `@${setup.handle} is linked to ${String(gig.title ?? "your gig")}. You can start posting again.`,
+    intro: `The team approved @${setup.handle} for ${String(gig.title ?? "your gig")}. It's linked to your dashboard, so new reels you post on it are tracked and paid again.`,
+    highlights: [
+      { label: "Account", value: `@${setup.handle}` },
+      { label: "Status", value: "Linked" },
+      ...(pay ? [{ label: "You'll earn", value: pay }] : []),
+    ],
+    steps: [
+      { title: "Post to the gig norms", body: `Make every reel for ${company} the way the brief asks. Keep this account dedicated to gig content.` },
+      { title: "Submit each reel", body: "Send each reel's link from Linked in your dashboard so it counts." },
+      ...(setup.verifyCode ? [{ title: "Remove the code", body: `You can take ${setup.verifyCode} out of the bio now.` }] : []),
+    ],
+    ctaLabel: "Open my accounts",
+    ctaHref: `${emailBaseUrl()}/dashboard?section=accounts`,
+  });
+  return { ...toApplication(data), mailStatus };
 }

@@ -2,7 +2,7 @@ import { NextResponse } from "next/server";
 import { z } from "zod";
 import { authenticate } from "@/lib/api/auth";
 import { ApiError } from "@/lib/api/errors";
-import { AccountOwnershipCooldownError, checkAccountOwnership, getAccountVerifyCode, previewAccountOwnership, requestAccountChanges, revealAccountPassword, submitAccountSetup } from "@/lib/api/accountSetup";
+import { AccountOwnershipCooldownError, approveRelinkedAccount, checkAccountOwnership, getAccountVerifyCode, previewAccountOwnership, requestAccountChanges, revealAccountPassword, submitAccountSetup } from "@/lib/api/accountSetup";
 import { NO_STORE_HEADERS } from "@/lib/api/gigApplications";
 import { withApi } from "@/lib/api/route";
 import { ACCOUNT_LIMITS } from "@/lib/accountSetup";
@@ -11,7 +11,8 @@ import { ACCOUNT_LIMITS } from "@/lib/accountSetup";
 // Creators: GET ?applicationId= for their code, GET ?applicationId=&handle= for a live read-only bio lookup while
 // filling in the form, POST the new account, POST {action:"check"} to re-read the bio.
 // Admins: POST {action:"check"} without a cooldown, POST {action:"reveal"} for a legacy password (POST so it never
-// lands in URLs or logs), PATCH to request changes.
+// lands in URLs or logs), PATCH to request changes, PATCH {action:"approve_relink"} to approve a fresh account
+// linked after the team removed the gig's previous one.
 
 const submission = z.object({
   action: z.literal("submit").optional(),
@@ -22,6 +23,8 @@ const submission = z.object({
 });
 const byId = z.object({ action: z.enum(["reveal", "check"]), applicationId: z.uuid() });
 const changes = z.object({ applicationId: z.uuid(), action: z.literal("request_changes"), note: z.string().max(1000) });
+// After a removal: approve the fresh account linked to an already approved application.
+const approve = z.object({ applicationId: z.uuid(), action: z.literal("approve_relink") });
 
 export const GET = withApi({ auth: "user" }, async (req) => {
   const actor = await authenticate(req);
@@ -68,7 +71,13 @@ export const POST = withApi({ auth: "user", rateLimit: 20 }, async (req) => {
 
 export const PATCH = withApi({ auth: "admin" }, async (req) => {
   const actor = await authenticate(req);
-  const parsed = changes.safeParse(await req.json().catch(() => null));
+  const body = await req.json().catch(() => null);
+  if (body?.action === "approve_relink") {
+    const approval = approve.safeParse(body);
+    if (!approval.success) throw new ApiError(400, "applicationId is required.", "invalid_input");
+    return NextResponse.json(await approveRelinkedAccount({ userId: actor.user.id }, approval.data.applicationId), { headers: NO_STORE_HEADERS });
+  }
+  const parsed = changes.safeParse(body);
   if (!parsed.success) throw new ApiError(400, "Add a note for the creator.", "invalid_input");
   const result = await requestAccountChanges({ userId: actor.user.id }, parsed.data.applicationId, parsed.data.note);
   return NextResponse.json(result, { headers: NO_STORE_HEADERS });

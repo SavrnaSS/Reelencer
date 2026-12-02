@@ -43,6 +43,7 @@ import { summarizeAccountEarnings } from "@/lib/creatorEarnings";
 
 const rupees = (amount: number) => new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR", maximumFractionDigits: 2 }).format(amount);
 import AccountRequestsQueue from "./AccountRequestsQueue";
+import RelinkQueue from "./RelinkQueue";
 import { RemoveAccountDialog, RemovedAccountsDialog, type RemovalResult } from "./LinkedAccountRemoval";
 import PlatformGlyph from "../dashboard/PlatformGlyph";
 import { Banner, ConfirmDialog, EmptyState, ICONS, Icon, SectionLabel, Spinner, StatusChip, btnGhost, btnIcon, btnPrimary, cardClass, fieldClass, formatDate, formatDateTime } from "./adminUi";
@@ -901,6 +902,8 @@ export default function LinkedAccountsPanel({ isDesktop, adminId }: { isDesktop:
     }));
     setSelectedId(null);
     setRemovedNotice(result);
+    // The removal reopens the gig's setup: it shows up in Replacement accounts straight away.
+    window.dispatchEvent(new Event("admin-linked-accounts-refresh"));
   };
   const update = (next: LinkedSocialAccount) => {
     window.dispatchEvent(new Event("admin-overview-refresh"));
@@ -942,10 +945,17 @@ export default function LinkedAccountsPanel({ isDesktop, adminId }: { isDesktop:
           Removed @{removedNotice.handle} permanently: {removedNotice.reels} reel{removedNotice.reels === 1 ? "" : "s"} and {removedNotice.checkIns} check-in{removedNotice.checkIns === 1 ? "" : "s"} deleted.
           {" "}₹{Number(removedNotice.creditedINR).toLocaleString("en-IN")} in wallet credits and {removedNotice.claims} claim{removedNotice.claims === 1 ? "" : "s"} kept.
           {removedNotice.blockRelink ? " The handle is blocked from being linked again." : ""}
+          {removedNotice.relinkOpened ? " The creator can link a new account from the gig page; approve it in the application's account review." : ""}
+          {removedNotice.email?.sent ? ` The creator was emailed at ${removedNotice.email.recipient} with the reason and next steps.` : removedNotice.email ? ` No email went to the creator: ${removedNotice.email.reason ?? "it couldn't be sent."}` : ""}
         </Banner>
       ) : null}
 
       <AccountRequestsQueue adminId={adminId} onLinked={() => {
+        invalidateCollectionSync();
+        void refreshSaved({ force: true, afterCurrent: true });
+      }} />
+
+      <RelinkQueue adminId={adminId} onLinked={() => {
         invalidateCollectionSync();
         void refreshSaved({ force: true, afterCurrent: true });
       }} />

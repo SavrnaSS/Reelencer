@@ -41,6 +41,7 @@ import ScreenshotImport from "./ScreenshotImport";
 import ReelEarningsSummary from "./ReelEarningsSummary";
 import AddAccountsPanel, { AccountsRail, AddAccountSheet, useAccountRequests, type SheetMode } from "./AddAccountsPanel";
 import LinkedAccountRecovery from "./LinkedAccountRecovery";
+import RemovedAccountNotices, { type RemovedAccountItem } from "./RemovedAccountNotice";
 import ViewMilestoneCard from "./ViewMilestoneCard";
 import PayoutPlanCard, { PlanEarningsTile } from "./PayoutPlanCard";
 import CpmHealthCard, { CPM_ANCHOR, ReelCpmBadge, useAccountCpm } from "./CpmHealthCard";
@@ -1464,7 +1465,13 @@ function AccountDetail({
   );
 }
 
-export default function SocialAccountsView({ onFindGigs, state, userId }: { onFindGigs: () => void; state: SocialAccountsState; userId: string | null }) {
+export default function SocialAccountsView({ onFindGigs, state, userId, removed = [], onRelink }: {
+  onFindGigs: () => void; state: SocialAccountsState; userId: string | null;
+  /** Accounts the team permanently removed, from the creator's applications. */
+  removed?: RemovedAccountItem[];
+  /** Opens the gig's account setup to link a fresh account. */
+  onRelink?: (gigId: string) => void;
+}) {
   const { load, refreshing, refresh: refreshAccounts, updateAccount, updatePost, earnings } = state;
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [sheet, setSheet] = useState<SheetMode | null>(null);
@@ -1503,9 +1510,15 @@ export default function SocialAccountsView({ onFindGigs, state, userId }: { onFi
   const accounts = load.accounts;
   const issues = load.accountIssues ?? [];
   const recoveryCards = issues.length ? <div role="group" className="space-y-3" aria-label="Profiles needing verification">{issues.map(account => <LinkedAccountRecovery key={account.id} account={account} onChange={(next, message) => { updateAccount(next); if (next.status === "active") setRecoveryNotice(message); }} />)}</div> : null;
+  const removedNotices = removed.length && onRelink ? <RemovedAccountNotices items={removed} userId={userId} onRelink={onRelink} /> : null;
+  const awaitingRelink = !!onRelink && removed.some((item) => item.relinkable);
   if (!accounts.length) {
-    if (issues.length) return <div className="space-y-4">{recoveryCards}{earnings?.accountCount ? <ReelEarningsSummary summary={earnings} /> : null}<p className="text-center text-[12px] leading-5 text-[#7a827c]">Verified profiles will appear in Linked again. Saved reels and earnings are retained.</p></div>;
+    if (issues.length) return <div className="space-y-4">{removedNotices}{recoveryCards}{earnings?.accountCount ? <ReelEarningsSummary summary={earnings} /> : null}<p className="text-center text-[12px] leading-5 text-[#7a827c]">Verified profiles will appear in Linked again. Saved reels and earnings are retained.</p></div>;
+    // The relink card already says what to do; the generic empty state would only repeat "no accounts yet".
+    if (awaitingRelink) return <div className="space-y-4">{removedNotices}</div>;
     return (
+      <div className="space-y-4">
+      {removedNotices}
       <section className="rounded-2xl border border-[#ebedea] bg-white px-5 py-10 text-center sm:py-14">
         <span className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-[#eef1ed] text-[#2b5d4a]">
           <UiIcon.User className="h-7 w-7" />
@@ -1518,6 +1531,7 @@ export default function SocialAccountsView({ onFindGigs, state, userId }: { onFi
           Find Content Posting gigs
         </Button>
       </section>
+      </div>
     );
   }
 
@@ -1525,6 +1539,7 @@ export default function SocialAccountsView({ onFindGigs, state, userId }: { onFi
   return (
     <div className="space-y-4">
       {recoveryNotice ? <p role="status" className="rounded-xl bg-[#edf6e7] px-4 py-3 text-[12.5px] text-[#35633e]">{recoveryNotice}</p> : null}
+      {removedNotices}
       {recoveryCards}
       {load.refreshError ? <p role="status" className="rounded-xl border border-[#ecd8a8] bg-[#fff8e8] px-4 py-3 text-[12.5px] text-[#6b4a05]">Showing your last saved account stats. {load.refreshError}</p> : null}
       {accounts.length > 1 ? <ReelEarningsSummary summary={earnings} /> : null}
