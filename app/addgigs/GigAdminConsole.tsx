@@ -3165,51 +3165,94 @@ function GigAdminConsole({
         {view === "applications" && (
           <section className="space-y-4 sm:space-y-5">
             {/* Header */}
-            <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
-              <div className="min-w-0">
+            <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between lg:gap-6">
+              <div className="min-w-0 lg:shrink-0">
                 <h1 className="text-[20px] font-semibold tracking-[-0.01em] text-[#1a201c] sm:text-[22px]">Applications</h1>
-                <p className="mt-0.5 max-w-[70ch] text-[13px] text-[#616a64]">
+                <p className="mt-0.5 max-w-[70ch] text-[13px] text-[#616a64] lg:max-w-[42ch] xl:max-w-[70ch]">
                   Review applications from current workers, send updates in bulk and automate follow-ups.
                 </p>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <select
-                  className="h-9 min-w-0 flex-1 rounded-[10px] border bg-[#fff] px-3 text-[13px] font-medium sm:w-60 sm:flex-none"
-                  value={selectedGigId}
-                  onChange={(e) => {
-                    setSelectedGigId(e.target.value as string);
-                    setSelectedApplicationIds([]);
-                  }}
-                  aria-label="Filter by gig"
-                >
-                  <option value="All">All gigs</option>
-                  {gigs.map((gig) => (
-                    <option key={gig.id} value={gig.id}>
-                      {gig.title}
-                    </option>
-                  ))}
-                </select>
-                <button type="button" className={btnGhost} onClick={() => setAppDrawer("message")}>
-                  <Icon d={ICONS.chat} />
-                  <span className="hidden sm:inline">Templates</span>
-                </button>
-                <button type="button" className={btnGhost} onClick={() => setAppDrawer("whatsapp")} title="Send each gig's WhatsApp group to new applicants automatically">
-                  <svg viewBox="0 0 24 24" fill="currentColor" className="h-4 w-4 text-[#1f9d55]" aria-hidden="true"><path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38a9.9 9.9 0 0 0 4.74 1.21c5.46 0 9.91-4.45 9.91-9.91 0-2.65-1.03-5.14-2.9-7.01A9.82 9.82 0 0 0 12.04 2Zm4.52 11.99c-.25-.12-1.47-.72-1.69-.81-.23-.08-.39-.12-.56.13-.17.25-.64.81-.78.97-.14.17-.29.19-.54.06-.25-.12-1.05-.39-1.99-1.23-.74-.66-1.23-1.47-1.38-1.72-.14-.25-.02-.38.11-.51.11-.11.25-.29.37-.43.12-.15.17-.25.25-.41.08-.17.04-.31-.02-.43-.06-.12-.56-1.34-.76-1.84-.2-.48-.41-.42-.56-.43h-.48c-.17 0-.43.06-.66.31-.22.25-.86.85-.86 2.07 0 1.22.89 2.4 1.01 2.56.12.17 1.75 2.67 4.23 3.74.59.26 1.05.41 1.41.52.59.19 1.13.16 1.56.1.48-.07 1.47-.6 1.67-1.18.21-.58.21-1.07.14-1.18-.06-.1-.22-.16-.47-.28Z" /></svg>
-                  <span className="hidden sm:inline">WhatsApp invites</span>
-                </button>
-                <button type="button" className={`${btnGhost} relative`} onClick={() => setAppDrawer("automation")}>
-                  <Icon d="M11 2.5 4.5 11H10l-1 6.5L15.5 9H10l1-6.5Z" />
-                  Automations
-                  {automation.autoCount > 0 && (
-                    <span className="ml-0.5 inline-flex items-center gap-1 rounded-[999px] bg-[#ebf5ee] px-1.5 text-[11px] font-semibold leading-[18px] text-[#226b40]">
-                      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-[#2e7d4f]" />
-                      {automation.autoCount} live
-                    </span>
-                  )}
-                </button>
-                <button type="button" className={`${btnGhost} px-2.5`} onClick={() => void refreshApps()} disabled={appsRefreshing} aria-label="Refresh applications" title={appsSyncedAt ? `Synced ${formatRelative(appsSyncedAt)}` : "Refresh"}>
-                  <Icon d={ICONS.refresh} className={`h-4 w-4 ${appsRefreshing ? "motion-safe:animate-spin" : ""}`} />
-                </button>
+              {/* One row that never wraps: it adapts to its own width (container query), not the screen's. */}
+              <div className="@container min-w-0 lg:max-w-[720px] lg:flex-1">
+                <div className="flex items-center gap-2">
+                  <select
+                    className="h-9 min-w-0 flex-1 truncate rounded-[10px] border border-[#d9ddd8] bg-[#fff] pl-3 pr-8 text-[13px] font-medium text-[#1a201c] shadow-[0_1px_2px_rgba(26,32,28,0.06)]"
+                    value={selectedGigId}
+                    onChange={(e) => {
+                      setSelectedGigId(e.target.value as string);
+                      setSelectedApplicationIds([]);
+                    }}
+                    aria-label="Filter by gig"
+                  >
+                    <option value="All">All gigs</option>
+                    {gigs.map((gig) => (
+                      <option key={gig.id} value={gig.id}>
+                        {gig.title}
+                      </option>
+                    ))}
+                  </select>
+                  <div
+                    role="toolbar"
+                    aria-label="Application tools"
+                    className="flex h-9 shrink-0 items-stretch divide-x divide-[#e3e5e1] overflow-hidden rounded-[10px] border border-[#d9ddd8] bg-[#fff] shadow-[0_1px_2px_rgba(26,32,28,0.06)]"
+                  >
+                    {[
+                      {
+                        key: "message" as const,
+                        label: "Templates",
+                        hint: "Message templates for applicants",
+                        icon: <Icon d={ICONS.chat} className="h-4 w-4" />,
+                        badge: null,
+                      },
+                      {
+                        key: "whatsapp" as const,
+                        label: "WhatsApp",
+                        hint: "Send each gig's WhatsApp group to new applicants automatically",
+                        icon: (
+                          <svg viewBox="0 0 24 24" fill="currentColor" className="h-4 w-4 text-[#1f9d55]" aria-hidden="true">
+                            <path d="M12.04 2C6.58 2 2.13 6.45 2.13 11.91c0 1.75.46 3.45 1.32 4.95L2.05 22l5.25-1.38a9.9 9.9 0 0 0 4.74 1.21c5.46 0 9.91-4.45 9.91-9.91 0-2.65-1.03-5.14-2.9-7.01A9.82 9.82 0 0 0 12.04 2Zm4.52 11.99c-.25-.12-1.47-.72-1.69-.81-.23-.08-.39-.12-.56.13-.17.25-.64.81-.78.97-.14.17-.29.19-.54.06-.25-.12-1.05-.39-1.99-1.23-.74-.66-1.23-1.47-1.38-1.72-.14-.25-.02-.38.11-.51.11-.11.25-.29.37-.43.12-.15.17-.25.25-.41.08-.17.04-.31-.02-.43-.06-.12-.56-1.34-.76-1.84-.2-.48-.41-.42-.56-.43h-.48c-.17 0-.43.06-.66.31-.22.25-.86.85-.86 2.07 0 1.22.89 2.4 1.01 2.56.12.17 1.75 2.67 4.23 3.74.59.26 1.05.41 1.41.52.59.19 1.13.16 1.56.1.48-.07 1.47-.6 1.67-1.18.21-.58.21-1.07.14-1.18-.06-.1-.22-.16-.47-.28Z" />
+                          </svg>
+                        ),
+                        badge: null,
+                      },
+                      {
+                        key: "automation" as const,
+                        label: "Automations",
+                        hint: automation.autoCount > 0 ? `${automation.autoCount} automation${automation.autoCount === 1 ? "" : "s"} live` : "Automate follow-ups",
+                        icon: <Icon d="M11 2.5 4.5 11H10l-1 6.5L15.5 9H10l1-6.5Z" className="h-4 w-4" />,
+                        badge: automation.autoCount > 0 ? automation.autoCount : null,
+                      },
+                    ].map((tool) => (
+                      <button
+                        key={tool.key}
+                        type="button"
+                        onClick={() => setAppDrawer(tool.key)}
+                        aria-label={tool.badge ? `${tool.label} (${tool.badge} live)` : tool.label}
+                        title={tool.hint}
+                        className="relative inline-flex touch-manipulation items-center justify-center gap-1.5 px-2.5 text-[13px] font-semibold text-[#1a201c] transition-colors hover:bg-[#f7f8f6] focus-visible:z-[1] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#1f2b24]/30 active:bg-[#eef0ec] @[36rem]:px-3"
+                      >
+                        {tool.icon}
+                        <span className="hidden whitespace-nowrap @[36rem]:inline">{tool.label}</span>
+                        {tool.badge ? (
+                          <span className="inline-flex min-w-[18px] items-center justify-center gap-1 rounded-[999px] bg-[#ebf5ee] px-1.5 text-[11px] font-semibold leading-[18px] text-[#226b40]">
+                            <span className="h-1.5 w-1.5 rounded-full bg-[#2e7d4f] motion-safe:animate-pulse" aria-hidden="true" />
+                            {tool.badge}
+                          </span>
+                        ) : null}
+                      </button>
+                    ))}
+                  </div>
+                  <button
+                    type="button"
+                    className="inline-flex size-9 shrink-0 touch-manipulation items-center justify-center rounded-[10px] border border-[#d9ddd8] bg-[#fff] text-[#1a201c] shadow-[0_1px_2px_rgba(26,32,28,0.06)] transition-colors hover:bg-[#f7f8f6] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1f2b24]/30 active:bg-[#eef0ec] disabled:opacity-60"
+                    onClick={() => void refreshApps()}
+                    disabled={appsRefreshing}
+                    aria-label="Refresh applications"
+                    title={appsSyncedAt ? `Synced ${formatRelative(appsSyncedAt)}` : "Refresh"}
+                  >
+                    <Icon d={ICONS.refresh} className={`h-4 w-4 ${appsRefreshing ? "motion-safe:animate-spin" : ""}`} />
+                  </button>
+                </div>
               </div>
             </div>
 
