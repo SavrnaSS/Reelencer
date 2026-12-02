@@ -20,6 +20,7 @@ import {
   type ApplicationQueueSort,
 } from "@/lib/adminApplicationQueue";
 import LinkedAccountsPanel from "./LinkedAccountsPanel";
+import GigPicker from "./GigPicker";
 import KycReviewPanel, { type KycRow } from "./KycReviewPanel";
 import CredentialSubmissionsPanel, { type Assignment } from "./CredentialSubmissionsPanel";
 import ApplicationDetail from "./ApplicationDetail";
@@ -552,6 +553,10 @@ function GigAdminConsole({
     [gigs, applicantsByGig],
   );
   const closeAppDrawer = useCallback(() => setAppDrawer(null), []);
+  const selectGig = useCallback((gigId: string) => {
+    setSelectedGigId(gigId);
+    setSelectedApplicationIds([]);
+  }, []);
   const gigStatusCounts = useMemo(() => {
     const counts: Record<GigStatus, number> = { Open: 0, Paused: 0, Closed: 0 };
     gigs.forEach((gig) => {
@@ -3175,48 +3180,12 @@ function GigAdminConsole({
               {/* One row that never wraps: it adapts to its own width (container query), not the screen's. */}
               <div className="@container min-w-0 lg:max-w-[720px] lg:flex-1">
                 <div className="flex items-center gap-2">
-                  {/* Gig picker: a native select (keyboard and screen-reader friendly) dressed as a labelled field. */}
-                  <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                    <label
-                      className={`group relative flex h-9 min-w-0 flex-1 items-center rounded-[10px] border bg-[#fff] shadow-[0_1px_2px_rgba(26,32,28,0.06)] transition-colors focus-within:ring-2 focus-within:ring-[#1f2b24]/20 hover:border-[#c4cac3] ${selectedGigId === "All" ? "border-[#d9ddd8]" : "border-[#9fd5b2] bg-[#f6fbf7]"}`}
-                    >
-                      <span className="pointer-events-none flex shrink-0 items-center gap-1.5 pl-2.5 text-[12px] font-medium text-[#8a928c]">
-                        <Icon d={ICONS.briefcase} className={`h-4 w-4 ${selectedGigId === "All" ? "" : "text-[#1f9d55]"}`} />
-                        <span className="hidden @[30rem]:inline">Gig</span>
-                      </span>
-                      <select
-                        className="h-full min-w-0 flex-1 cursor-pointer appearance-none truncate bg-transparent pl-2 pr-8 text-[13px] font-semibold text-[#1a201c] outline-none"
-                        value={selectedGigId}
-                        onChange={(e) => {
-                          setSelectedGigId(e.target.value as string);
-                          setSelectedApplicationIds([]);
-                        }}
-                        aria-label="Filter by gig"
-                      >
-                        <option value="All">All gigs · {apps.length.toLocaleString()}</option>
-                        {gigs.map((gig) => (
-                          <option key={gig.id} value={gig.id}>
-                            {gig.title} · {(applicantsByGig.get(String(gig.id)) ?? 0).toLocaleString()}
-                          </option>
-                        ))}
-                      </select>
-                      <Icon d={ICONS.chevronDown} className="pointer-events-none absolute right-2.5 h-3.5 w-3.5 text-[#8a928c] transition-colors group-hover:text-[#3b443e]" />
-                    </label>
-                    {selectedGigId !== "All" ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setSelectedGigId("All");
-                          setSelectedApplicationIds([]);
-                        }}
-                        aria-label="Show all gigs"
-                        title="Show all gigs"
-                        className="grid size-9 shrink-0 touch-manipulation place-items-center rounded-[10px] text-[#616a64] transition-colors hover:bg-[#eef0ec] hover:text-[#1a201c] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1f2b24]/30"
-                      >
-                        <Icon d={ICONS.x} className="h-4 w-4" />
-                      </button>
-                    ) : null}
-                  </div>
+                  <GigPicker
+                    gigs={whatsappGigs}
+                    value={selectedGigId}
+                    total={apps.length}
+                    onChange={selectGig}
+                  />
                   <div
                     role="toolbar"
                     aria-label="Application tools"
