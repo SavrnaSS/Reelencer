@@ -7,8 +7,9 @@ compatibility_date = "2026-02-04"
 GIG_INGEST_URL = "https://reelencer.com/api/gig-inbox/ingest"
 # Scheduled jobs run only when their URL is set (and CRON_SECRET is stored as a secret). Uncomment to enable.
 SOCIAL_SYNC_URL = "https://reelencer.com/api/jobs/social-sync"
-# WORKER_PURGE_URL = "https://reelencer.com/api/jobs/worker-purge"
-# AUTO_WITHDRAWAL_URL = "https://reelencer.com/api/jobs/auto-withdrawals"
+WORKER_PURGE_URL = "https://reelencer.com/api/jobs/worker-purge"
+# Hourly (minute 5): opens Draft payout batches for creators whose auto-withdrawal day has arrived; admins still pay them.
+AUTO_WITHDRAWAL_URL = "https://reelencer.com/api/jobs/auto-withdrawals"
 WHATSAPP_INVITES_URL = "https://reelencer.com/api/jobs/whatsapp-invites"
 
 [triggers]
