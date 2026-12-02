@@ -5,9 +5,10 @@ compatibility_date = "2026-02-04"
 [vars]
 # Set these for local testing via wrangler; production should use secrets.
 GIG_INGEST_URL = "https://reelencer.com/api/gig-inbox/ingest"
-SOCIAL_SYNC_URL = "https://reelencer.com/api/jobs/social-sync"
-WORKER_PURGE_URL = "https://reelencer.com/api/jobs/worker-purge"
-AUTO_WITHDRAWAL_URL = "https://reelencer.com/api/jobs/auto-withdrawals"
+# Scheduled jobs run only when their URL is set (and CRON_SECRET is stored as a secret). Off for now; uncomment to enable.
+# SOCIAL_SYNC_URL = "https://reelencer.com/api/jobs/social-sync"
+# WORKER_PURGE_URL = "https://reelencer.com/api/jobs/worker-purge"
+# AUTO_WITHDRAWAL_URL = "https://reelencer.com/api/jobs/auto-withdrawals"
 WHATSAPP_INVITES_URL = "https://reelencer.com/api/jobs/whatsapp-invites"
 
 [triggers]
