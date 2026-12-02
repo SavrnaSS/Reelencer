@@ -6062,14 +6062,15 @@ export default function DashboardPage() {
                                         ? [
                                             relinking
                                               ? {
-                                                  title: newAccountPending ? `New ${accountPlatformLabel} account in review` : `Link a new ${accountPlatformLabel} account`,
+                                                  // Account setup sits right above with the full form, so this step only points to it.
+                                                  title: newAccountPending ? `New ${accountPlatformLabel} account in review` : "Link your new account",
                                                   body: newAccountPending
                                                     ? newAccountPending.status === "ChangesRequested"
                                                       ? `The team asked for a change to @${newAccountPending.handle}. Update it in Account setup above.`
                                                       : `@${newAccountPending.handle} is with the team. You'll get an email once it's approved.`
-                                                    : `${removedAccount ? `@${removedAccount.handle} was removed. ` : ""}Link an account dedicated to this gig's content, the same way you linked your first one.`,
+                                                    : `You're doing this in Account setup above${removedAccount ? `, replacing @${removedAccount.handle}` : ""}.`,
                                                   done: false,
-                                                  action: newAccountPending && newAccountPending.status !== "ChangesRequested" ? undefined : { label: newAccountPending ? "Update account" : "Link account", onClick: () => revealAccountSetup() },
+                                                  action: newAccountPending && newAccountPending.status !== "ChangesRequested" ? undefined : { label: newAccountPending ? "Update account" : "Go to account setup", onClick: () => revealAccountSetup() },
                                                 }
                                               : {
                                               title: needsProfileFix ? `Verify your ${accountPlatformLabel} account` : `${accountPlatformLabel} account linked`,

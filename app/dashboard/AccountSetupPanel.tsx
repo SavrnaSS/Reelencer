@@ -455,10 +455,11 @@ function CloseNoticeButton({ onClick, label, className }: { onClick: () => void;
  * Why the gig's previous account was removed, and what the new one has to be. Shown while a fresh account is set up.
  * The creator can close it; it then folds into a one-line reminder they can open again.
  */
-function RelinkNotice({ removal, gigTitle, compact = false }: { removal: RemovedAccountRecord; gigTitle: string; compact?: boolean }) {
+function RelinkNotice({ removal, removals = 1, gigTitle, compact = false }: { removal: RemovedAccountRecord; removals?: number; gigTitle: string; compact?: boolean }) {
   const [hidden, setHidden] = useRelinkNoticeHidden(removal.removalId);
   const when = new Date(removal.removedAt);
-  const date = Number.isNaN(when.getTime()) || when.getTime() === 0 ? null : when.toLocaleDateString(undefined, { day: "numeric", month: "short" });
+  // A fixed "2 Dec" format (UTC), so the server and the browser render the same text whatever their locale.
+  const date = Number.isNaN(when.getTime()) || when.getTime() === 0 ? null : `${when.getUTCDate()} ${["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][when.getUTCMonth()]}`;
   if (compact) {
     if (hidden) return null;
     return (
@@ -489,7 +490,11 @@ function RelinkNotice({ removal, gigTitle, compact = false }: { removal: Removed
   const tips = [
     "Use an account only for gig content: no personal posts, reposts or unrelated reels.",
     "Follow the gig brief in every reel: topic, format, length, hook, caption, hashtags and tags.",
-    removal.blockRelink ? `The Reelencer team blocked @${removal.handle}, so it can't be linked again: set up a fresh account instead.` : `You can reuse @${removal.handle} only once it meets the gig norms.`,
+    removal.blockRelink
+      ? `The Reelencer team blocked @${removal.handle}, so it can't be linked again: set up a fresh account instead.`
+      : removals > 1
+        ? `@${removal.handle} was removed ${removals} times, so don't link it again: set up a fresh account.`
+        : `You can reuse @${removal.handle} only once it meets the gig norms.`,
   ];
   return (
     <div role="note" aria-label={`@${removal.handle} was removed`} className="mx-4 mt-4 overflow-hidden rounded-xl border border-[#ecdcb4] bg-[#fdf9ef] @md:mx-5">
@@ -500,9 +505,10 @@ function RelinkNotice({ removal, gigTitle, compact = false }: { removal: Removed
         <div className="min-w-0 flex-1">
           <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[13px] font-semibold leading-5 text-[#1a201c]">
             <span className="min-w-0 [overflow-wrap:anywhere]">@{removal.handle} was removed from this gig{date ? ` on ${date}` : ""}</span>
+            {removals > 1 ? <span className="rounded-full bg-[#fbe7c2] px-2 py-0.5 text-[11px] font-semibold text-[#7a4a0c]">Removed {removals}×</span> : null}
             {removal.blockRelink ? <span className="rounded-full bg-[#fdf0ef] px-2 py-0.5 text-[11px] font-semibold text-[#b42318]">Blocked</span> : null}
           </p>
-          <p className="mt-0.5 text-[12.5px] leading-5 text-[#5f4407] [overflow-wrap:anywhere]">{removalHeadline(removal.reason, removal.handle, gigTitle)} Your wallet, payouts and approval for this gig are unchanged.</p>
+          <p className="mt-0.5 text-[12.5px] leading-5 text-[#5f4407] [overflow-wrap:anywhere]">{removalHeadline(removal.reason, removal.handle, gigTitle)} Your wallet and past payouts aren&apos;t affected.</p>
         </div>
         <CloseNoticeButton onClick={() => setHidden(true)} label="Hide this notice" className="-mt-1" />
       </div>
@@ -572,6 +578,9 @@ export default function AccountSetupPanel({
   const removal = relink ? latestPrimaryRemoval(application.proposal?.removedAccounts) : null;
   // Blocked across every removal of that handle (the server keeps this in line with unblocks).
   const removedBlocked = !!removal && handleBlocked(readRemovedAccounts(application.proposal?.removedAccounts), removal.handle);
+  // How often that same handle was removed from this gig: twice or more, and the creator is asked for a fresh account.
+  const removalCount = removal ? readRemovedAccounts(application.proposal?.removedAccounts).filter((r) => r.handle.toLowerCase() === removal.handle.toLowerCase()).length : 0;
+  const freshAccount = removedBlocked || removalCount > 1;
   const verified = setup?.status === "Verified" || (application.status === "Accepted" && !relink);
   const changesRequested = setup?.status === "ChangesRequested";
   const owned = ownershipProven(setup);
@@ -785,7 +794,7 @@ export default function AccountSetupPanel({
           </div>
         ) : null}
 
-        {removal ? <RelinkNotice removal={{ ...removal, blockRelink: removedBlocked }} gigTitle={gig.title} compact /> : null}
+        {removal ? <RelinkNotice removal={{ ...removal, blockRelink: removedBlocked }} removals={removalCount} gigTitle={gig.title} compact /> : null}
 
         {/* Header: account, status and a small edit link */}
         <div className="flex items-start gap-3 p-4 @md:p-5">
@@ -993,9 +1002,11 @@ export default function AccountSetupPanel({
 
   const steps: { title: string; hint?: string; done?: boolean; body: ReactNode }[] = [
     {
-      title: `Create or choose your ${platform.label} account`,
+      title: relink ? `Create a ${freshAccount ? "fresh" : "new"} ${platform.label} account` : `Create or choose your ${platform.label} account`,
       done: accountFound,
-      hint: platform.id === "instagram" ? "Start a new one or use one you already run. It needs to be public and set to Creator." : "Start a new one or use one you already run. It needs to be public.",
+      hint: relink
+        ? `Use it only for this gig's content, not @${removal?.handle ?? "the removed account"}. It needs to be public${platform.id === "instagram" ? " and set to Creator" : ""}.`
+        : platform.id === "instagram" ? "Start a new one or use one you already run. It needs to be public and set to Creator." : "Start a new one or use one you already run. It needs to be public.",
       body: (
         <div className="space-y-2">
           {adminSteps.length ? (
@@ -1150,12 +1161,12 @@ export default function AccountSetupPanel({
         </span>
         <div className="min-w-0 flex-1">
           <h3 id={`${uid}-title`} className="text-[15.5px] font-semibold tracking-[-0.01em] text-[#1a201c]">
-            {changesRequested ? `Update your ${platform.label} account` : relink ? `Link a ${removedBlocked ? "fresh" : "new"} ${platform.label} account` : `Set up your ${platform.label} account`}
+            {changesRequested ? `Update your ${platform.label} account` : relink ? `Link a ${freshAccount ? "fresh" : "new"} ${platform.label} account` : `Set up your ${platform.label} account`}
           </h3>
           <p className="mt-0.5 text-[12.5px] leading-5 text-[#616a64]">
             {relink ? (
               <>
-                Keep working on {gig.title} with an account dedicated to gig content.{pay ? <> You still earn <span className="font-semibold text-[#1f5131]">{pay}</span> once it&apos;s approved.</> : null}
+                Your approval for {gig.title} stays. Link an account used only for gig content{pay ? <> and keep earning <span className="font-semibold text-[#1f5131]">{pay}</span> once it&apos;s approved</> : null}.
               </>
             ) : pay ? (
               <>
@@ -1164,7 +1175,7 @@ export default function AccountSetupPanel({
             ) : (
               `Post ${gig.company}'s reels from a new or existing account and get paid for approved posts.`
             )}{" "}
-            {relink ? "Same steps as your first account, about 5 minutes." : "Takes about 5 minutes."}
+            {relink ? "About 5 minutes." : "Takes about 5 minutes."}
           </p>
         </div>
       </div>
@@ -1173,7 +1184,7 @@ export default function AccountSetupPanel({
         <div className="h-full bg-[#2e7d4f] transition-[width] duration-500 ease-out" style={{ width: `${(steps.filter((step) => step.done).length / steps.length) * 100}%` }} />
       </div>
 
-      {removal && !changesRequested ? <RelinkNotice removal={{ ...removal, blockRelink: removedBlocked }} gigTitle={gig.title} /> : null}
+      {removal && !changesRequested ? <RelinkNotice removal={{ ...removal, blockRelink: removedBlocked }} removals={removalCount} gigTitle={gig.title} /> : null}
 
       {changesRequested && setup?.reviewNote ? (
         <div role="alert" className="mx-4 mt-4 rounded-lg border border-[#f3cdc8] bg-[#fdf2f1] px-3.5 py-3 @md:mx-5">
