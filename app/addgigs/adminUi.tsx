@@ -392,6 +392,7 @@ export function ConfirmDialog({
   children,
   confirmDisabled = false,
   wide = false,
+  footerHint,
 }: {
   title: string;
   body: React.ReactNode;
@@ -404,8 +405,10 @@ export function ConfirmDialog({
   children?: React.ReactNode;
   /** Keeps the confirm button off until the dialog's own inputs are complete. */
   confirmDisabled?: boolean;
-  /** Room for a form inside the dialog. */
+  /** Room for a form inside the dialog; its buttons stay pinned to the bottom while the form scrolls. */
   wide?: boolean;
+  /** A short line beside the buttons: what's still missing, or a shortcut. */
+  footerHint?: React.ReactNode;
 }) {
   useEscape(!busy, onCancel);
   return (
@@ -427,7 +430,15 @@ export function ConfirmDialog({
           </div>
         </div>
         {children}
-        <div className="mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
+        <div
+          className={
+            wide
+              // Pinned to the sheet's bottom edge (its padding included) while the form scrolls; side by side on phones too.
+              ? "sticky -bottom-5 z-10 -mx-5 -mb-5 mt-5 flex flex-wrap items-center justify-end gap-2 border-t border-[#eef0ec] bg-[#fff] px-5 pb-[max(1rem,env(safe-area-inset-bottom))] pt-3 [&>button]:whitespace-nowrap [&>button:last-child]:flex-1 sm:[&>button:last-child]:flex-none"
+              : "mt-5 flex flex-col-reverse gap-2 sm:flex-row sm:items-center sm:justify-end"
+          }
+        >
+          {footerHint ? <p className="w-full text-[11.5px] text-[#7a827c] max-sm:has-[>.hidden:only-child]:hidden sm:mr-auto sm:w-auto">{footerHint}</p> : null}
           <button type="button" className={btnGhost} disabled={busy} onClick={onCancel}>
             Cancel
           </button>

@@ -15,7 +15,7 @@ export const RELINK_REJECT_REASONS: RelinkRejectReason[] = [
   { id: "ownership", label: "Ownership couldn't be confirmed", creator: "We couldn't confirm the account is yours: the code wasn't in the bio when we checked.", modes: ["account"] },
   { id: "inauthentic", label: "Private, empty or inauthentic", creator: "The profile is private, empty, or shows signs of bought followers or engagement.", modes: ["account", "gig"] },
   { id: "used_elsewhere", label: "Already used by someone else", creator: "This account is already linked to another creator or gig on Reelencer.", modes: ["account"] },
-  { id: "repeat_violations", label: "Repeated violations of the gig norms", creator: "Accounts linked to this gig were removed more than once for not following the gig norms.", modes: ["gig"] },
+  { id: "repeat_violations", label: "Repeated violations of the gig norms", creator: "Accounts linked to this gig were removed or turned down more than once for not following the gig norms.", modes: ["gig"] },
   { id: "no_account", label: "No suitable account linked", creator: "No account that meets the gig norms was linked in time.", modes: ["gig"] },
   { id: "other", label: "Other", creator: "", modes: ["account", "gig"] },
 ];

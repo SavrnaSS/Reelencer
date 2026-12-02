@@ -19,7 +19,8 @@ import {
 import AccountReview from "./AccountReview";
 import RelinkRejectDialog from "./RelinkRejectDialog";
 import type { RelinkRejectMode } from "@/lib/relinkRejection";
-import { latestPrimaryRemoval, needsRelink, type AccountSetupView, type RemovedAccountRecord } from "@/lib/accountSetup";
+import { handleBlocked, latestPrimaryRemoval, needsRelink, readRemovedAccounts, type AccountSetupView, type RemovedAccountRecord } from "@/lib/accountSetup";
+import { relinkChecks } from "@/lib/accountRelinkChecks";
 
 export type ReviewDraft = {
   adminNote: string;
@@ -152,6 +153,21 @@ export default function ApplicationDetail({
   const lockedHint = replacement
     ? setup?.status === "ChangesRequested" ? "Waiting for the creator to make the change you asked for." : `Approval unlocks once the creator sends a new ${account?.platformLabel} account.`
     : `Approval unlocks once the creator sends their ${account?.platformLabel} account.`;
+  // The same automatic checks as the replacement queue. "Used elsewhere" needs a cross-creator lookup this page
+  // doesn't have, so it's left out rather than shown as a pass.
+  const replacementChecks = replacement && setup ? (() => {
+    const removed = readRemovedAccounts(p.removedAccounts);
+    return relinkChecks({
+      handle: setup.handle,
+      ownership: setup.ownership as "found" | "missing" | "unreadable" | "manual" | undefined,
+      isPrivate: setup.isPrivate,
+      posts: setup.posts,
+      followers: setup.followers,
+      removedHandles: removed.filter((r) => r.primary).map((r) => r.handle),
+      linkedElsewhere: false,
+      blocked: handleBlocked(removed, setup.handle),
+    }).filter((check) => check.id !== "unused");
+  })() : [];
   const checklist = replacement ? [
     { label: `@${removedPrimary!.handle} removed`, done: true },
     { label: `New ${account!.platformLabel} account sent`, done: !!setup && setup.status !== "ChangesRequested" },
@@ -428,6 +444,7 @@ export default function ApplicationDetail({
         newHandle={setup?.handle ?? null}
         removals={(p.removedAccounts ?? []).filter((r) => r.primary).length}
         rejectedBefore={p.rejectedAccounts?.length ?? 0}
+        checks={replacementChecks}
         initialMode={rejecting}
         canRejectAccount={!!setup}
         busy={busy === "relink"}

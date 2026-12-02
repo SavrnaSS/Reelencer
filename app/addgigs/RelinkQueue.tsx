@@ -328,7 +328,7 @@ function Row({ item, now, expanded, onToggle, onDone, onNotice }: {
                 {CHANGE_TEMPLATES.map((template, index) => {
                   const text = template(item);
                   return (
-                    <button key={index} type="button" onClick={() => setNote(text)} className="rounded-full border border-[#e3e5e1] px-2.5 py-1 text-left text-[11.5px] text-[#3b443e] hover:bg-[#f7f8f6]">
+                    <button key={index} type="button" onClick={() => setNote(text)} className="rounded-[999px] border border-[#e3e5e1] px-2.5 py-1 text-left text-[11.5px] text-[#3b443e] hover:bg-[#f7f8f6]">
                       {text.length > 56 ? `${text.slice(0, 54)}…` : text}
                     </button>
                   );
