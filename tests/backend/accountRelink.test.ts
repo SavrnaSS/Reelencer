@@ -30,3 +30,20 @@ test("removal records are read defensively and the latest gig account is the one
   assert.equal(latestPrimaryRemoval(records)?.removalId, "r3");
   assert.deepEqual(readRemovedAccounts(undefined), []);
 });
+
+test("removals made before applications recorded them are repaired once, clearing only the removed gig account", async () => {
+  const { planRemovalRecords } = await import("@/lib/accountSetup");
+  const row = { id: "rm-1", handle: "AiMoneyGina", platform: "Instagram", reason: "off_brief", block_relink: true, removed_at: "2026-12-02T10:00:00Z" };
+  const verified = { handle: "aimoneygina", submittedAt: "2026-10-08T09:00:00Z" };
+  const plan = planRemovalRecords({ accountSetup: verified }, [row]);
+  assert.equal(plan?.clearSetup, true);
+  assert.equal(plan?.added[0].primary, true);
+  // Already recorded: nothing to do.
+  assert.equal(planRemovalRecords({ removedAccounts: plan?.added }, [row]), null);
+  // An extra account was removed: recorded for the creator, the gig's own setup stays.
+  const extra = planRemovalRecords({ accountSetup: { handle: "main.account", submittedAt: verified.submittedAt } }, [row]);
+  assert.deepEqual([extra?.clearSetup, extra?.added[0].primary], [false, false]);
+  // The same handle sent again after the removal (unblocked) is a new link and stays.
+  const again = planRemovalRecords({ accountSetup: { handle: "aimoneygina", submittedAt: "2026-12-03T09:00:00Z" } }, [row]);
+  assert.equal(again?.clearSetup, false);
+});

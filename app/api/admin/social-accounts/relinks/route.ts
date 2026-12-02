@@ -4,13 +4,18 @@ import { authenticate } from "@/lib/api/auth";
 import { ApiError } from "@/lib/api/errors";
 import { NO_STORE_HEADERS } from "@/lib/api/gigApplications";
 import { withApi } from "@/lib/api/route";
-import { approveRelinkedAccount, checkAccountOwnership, requestAccountChanges } from "@/lib/api/accountSetup";
+import { approveRelinkedAccount, checkAccountOwnership, reconcileRemovedAccounts, requestAccountChanges } from "@/lib/api/accountSetup";
 import { listRelinkQueue, remindRelink } from "@/lib/api/accountRelink";
 
 // Admin queue of replacement accounts: approved creators whose gig account was permanently removed.
 // GET lists them; POST approves the new account, asks for a change, re-reads its bio, or reminds the creator.
 
-export const GET = withApi({ auth: "admin" }, async () => NextResponse.json(await listRelinkQueue(), { headers: NO_STORE_HEADERS }));
+export const GET = withApi({ auth: "admin" }, async (req) => {
+  const actor = await authenticate(req);
+  // Removals made before applications recorded them (or whose recording failed) join the queue here.
+  await reconcileRemovedAccounts(actor.user.id).catch(() => 0);
+  return NextResponse.json(await listRelinkQueue(), { headers: NO_STORE_HEADERS });
+});
 
 const actions = z.discriminatedUnion("action", [
   z.object({ action: z.literal("approve"), applicationId: z.uuid() }),

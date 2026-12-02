@@ -445,3 +445,27 @@ export function blockedRemovedHandle(raw: unknown, handle: string, platformLabel
 
 export const removedHandleMessage = (handle: string) =>
   `@${handle.replace(/^@+/, "")} was permanently removed and can't be linked again. Use a different account, dedicated to this gig.`;
+
+export type RemovalHistoryRow = { id: string; handle: string; platform: string; reason: string; block_relink: boolean; removed_at: string };
+
+/**
+ * Which removals an application hasn't recorded yet, and whether its saved setup is the removed gig account (then it
+ * goes, so the gig page offers a fresh setup). A setup of the same handle sent after the removal is a new link and
+ * stays. Returns null when there's nothing to change.
+ */
+export function planRemovalRecords(
+  proposal: { accountSetup?: { handle: string; submittedAt: string } | null; removedAccounts?: unknown },
+  removals: RemovalHistoryRow[],
+): { added: RemovedAccountRecord[]; clearSetup: boolean } | null {
+  const known = new Set(readRemovedAccounts(proposal.removedAccounts).map((r) => r.removalId));
+  const missing = [...removals].filter((r) => !known.has(r.id)).sort((a, b) => Date.parse(a.removed_at) - Date.parse(b.removed_at));
+  if (!missing.length) return null;
+  let setup = proposal.accountSetup ?? null;
+  let clearSetup = false;
+  const added = missing.map((removal): RemovedAccountRecord => {
+    const primary = !!setup && handleKey(setup.handle) === handleKey(removal.handle) && Date.parse(setup.submittedAt) <= Date.parse(removal.removed_at);
+    if (primary) { setup = null; clearSetup = true; }
+    return { removalId: removal.id, handle: removal.handle.replace(/^@+/, ""), platform: removal.platform, reason: removal.reason, removedAt: removal.removed_at, blockRelink: removal.block_relink, primary };
+  });
+  return { added, clearSetup };
+}

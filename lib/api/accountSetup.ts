@@ -6,6 +6,7 @@ import {
   accountOwnershipDetail,
   blockedRemovedHandle,
   needsRelink,
+  planRemovalRecords,
   readRemovedAccounts,
   removedHandleMessage,
   accountPlatformFor,
@@ -518,4 +519,50 @@ export async function approveRelinkedAccount(actor: { userId: string }, applicat
     ctaHref: `${emailBaseUrl()}/dashboard?section=accounts`,
   });
   return { ...toApplication(data), mailStatus };
+}
+
+type RemovalRow = { id: string; handle: string; platform: string; gig_id: string | null; worker_code: string; reason: string; block_relink: boolean; removed_at: string };
+
+/**
+ * Brings applications in line with the removal history (removed_social_accounts is the source of truth). Repairs
+ * removals made before applications recorded them, or whose recording failed after the removal committed: the
+ * removal is added to the application and, for the gig's own account, the stale verified setup is cleared so the gig
+ * page offers a fresh setup. Idempotent: removals already recorded are skipped. Returns how many were repaired.
+ *
+ * `scope` limits it to one creator's aliases (their dashboard) or, without it, to recent removals (the team's queue).
+ * `actorId` must be allowed to update those applications: the creator who owns them, or an admin.
+ */
+export async function reconcileRemovedAccounts(actorId: string, scope?: { aliases: string[] }) {
+  const sb = supabaseAdmin();
+  let query = sb.from("removed_social_accounts").select("id,handle,platform,gig_id,worker_code,reason,block_relink,removed_at").order("removed_at", { ascending: true });
+  query = scope ? query.in("worker_code", scope.aliases.length ? scope.aliases : ["__none__"]) : query.gte("removed_at", new Date(Date.now() - 90 * 86_400_000).toISOString()).limit(500);
+  const { data: removals, error } = await query;
+  // Before the removal migration there's nothing to reconcile.
+  if (error || !removals?.length) return 0;
+  const rows = (removals as RemovalRow[]).filter((r) => r.gig_id);
+  if (!rows.length) return 0;
+
+  const { data: apps, error: appsError } = await sb.from("gig_applications").select("*")
+    .in("worker_code", [...new Set(rows.map((r) => r.worker_code))]).in("gig_id", [...new Set(rows.map((r) => String(r.gig_id)))]);
+  if (appsError || !apps?.length) return 0;
+
+  let repaired = 0;
+  for (const app of apps as DbRecord[]) {
+    const pending = rows.filter((r) => r.worker_code === String(app.worker_code) && String(r.gig_id) === String(app.gig_id));
+    if (!pending.length) continue;
+    const proposal = decodeWorkerName(app.worker_name).proposal ?? {};
+    const plan = planRemovalRecords({ accountSetup: readStoredAccountSetup(proposal.accountSetup), removedAccounts: proposal.removedAccounts }, pending);
+    if (!plan) continue;
+    const { added } = plan;
+    const next: ProposalPayload = { ...proposal, removedAccounts: [...readRemovedAccounts(proposal.removedAccounts), ...added].slice(-REMOVED_ACCOUNTS_KEPT) };
+    if (plan.clearSetup) delete next.accountSetup;
+    try {
+      await writeProposal(sb, actorId, app, next);
+      repaired += added.length;
+    } catch (cause) {
+      // A concurrent change wins; the next load tries again.
+      console.error(JSON.stringify({ event: "removal_reconcile_failed", applicationId: String(app.id), message: cause instanceof Error ? cause.message : "unknown" }));
+    }
+  }
+  return repaired;
 }

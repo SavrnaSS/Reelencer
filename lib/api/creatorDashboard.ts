@@ -7,6 +7,7 @@ import { GET as assignments } from "@/app/api/gig-assignments/route";
 import { GET as payoutBatches } from "@/app/api/payoutbatches/route";
 import { GET as workerMetrics } from "@/app/api/metrics/worker/route";
 import { shareAuthentication, type Actor } from "./auth";
+import { reconcileRemovedAccounts } from "./accountSetup";
 
 type Reader = (request: NextRequest, context: { params: Promise<Record<string, string>> }) => Promise<Response>;
 /** `pick` turns an object response into the part the dashboard needs; without it the response must be a list. */
@@ -28,6 +29,8 @@ const readers: Record<string, Source> = {
 /** Reuse the existing authorized read models in parallel, with one verified actor for the whole request. */
 export async function creatorDashboardResponse(request: NextRequest, actor: Actor, sources: Record<string, Source> = readers) {
   const workerId = actor.workerCode ?? actor.user.id;
+  // Before reading applications: an account the team removed must not still show as linked on the gig page.
+  if (sources === readers && !actor.isAdmin) await reconcileRemovedAccounts(actor.user.id, { aliases: actor.aliases }).catch(() => 0);
   const results = await Promise.all(Object.entries(sources).map(async ([key, source]) => {
     try {
       const url = new URL(source.path, request.url);
