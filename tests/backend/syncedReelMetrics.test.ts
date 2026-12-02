@@ -73,14 +73,32 @@ test("recently approved reels are synced most often, idle accounts least", () =>
   assert.equal(syncPriority([{ ...approved(1), removed_at: posted(0) }], now), "idle");
   // A fresh approved reel outranks a pending one.
   assert.equal(syncPriority([approved(2), { status: "submitted", posted_at: posted(0) }], now), "hot");
+});
 
-  assert.equal(adaptiveSyncInterval("Instagram", "hot"), 5 * 60_000);
+test("a new creator's first reel is prioritised, on a cadence that slows as the account settles", () => {
+  const now = Date.parse(at);
+  const ago = (days: number) => new Date(now - days * 86_400_000).toISOString();
+  // Waiting for the first reel: frequent at first, then easing off, then idle.
+  assert.equal(syncPriority([], now, ago(1)), "new");
+  assert.equal(syncPriority([], now, ago(4)), "settling");
+  assert.equal(syncPriority([], now, ago(10)), "idle");
+  // A rejected first attempt still counts as waiting for the first reel.
+  assert.equal(syncPriority([{ status: "rejected", posted_at: ago(0) }], now, ago(1)), "new");
+  // The first reel is posted and waiting for review: ranks right after hot, however old the account is.
+  assert.equal(syncPriority([{ status: "submitted", posted_at: ago(0) }], now, ago(1)), "first_review");
+  assert.equal(syncPriority([{ status: "submitted", posted_at: ago(0) }], now, ago(90)), "first_review");
+  // Once anything was approved (even since removed), later pending reels are ordinary reviews.
+  assert.equal(syncPriority([{ status: "approved", posted_at: ago(60), removed_at: ago(5) }, { status: "submitted", posted_at: ago(0) }], now, ago(1)), "review");
+  assert.ok(PRIORITY_SYNC_INTERVAL_MS.hot < PRIORITY_SYNC_INTERVAL_MS.first_review && PRIORITY_SYNC_INTERVAL_MS.first_review < PRIORITY_SYNC_INTERVAL_MS.new);
+  assert.ok(PRIORITY_SYNC_INTERVAL_MS.new < PRIORITY_SYNC_INTERVAL_MS.settling && PRIORITY_SYNC_INTERVAL_MS.settling < PRIORITY_SYNC_INTERVAL_MS.idle);
+
+  assert.equal(adaptiveSyncInterval("Instagram", "hot"), PRIORITY_SYNC_INTERVAL_MS.hot);
   assert.equal(adaptiveSyncInterval("Instagram", "idle"), PRIORITY_SYNC_INTERVAL_MS.idle);
   assert.equal(adaptiveSyncInterval("YouTube", "hot"), API_SYNC_INTERVAL_MS, "API platforms stay within quota");
   assert.equal(adaptiveSyncInterval("YouTube", "idle"), PRIORITY_SYNC_INTERVAL_MS.idle);
 });
 
-test("an idle account on its 6-hour schedule still reads as up to date", () => {
+test("an idle account on its slow schedule still reads as up to date", () => {
   const now = Date.parse(at);
   const sync = storedSyncState({ status: "active", sync_status: "ok", last_synced_at: new Date(now - 3 * 3_600_000).toISOString(), next_sync_at: new Date(now + 3 * 3_600_000).toISOString() });
   assert.equal(syncPresentation({ status: "active", platform: "Instagram", sync }, now).label, "Up to date");

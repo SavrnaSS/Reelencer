@@ -1,13 +1,16 @@
--- Social sync by priority: accounts whose views affect earnings are synced first.
+-- Social sync by priority: accounts whose views affect earnings, and new creators' first reels, are synced first.
 --
 -- Each run can sync only a few accounts, so when more are due than fit, the order matters. Accounts are ranked by
--- their reels (mirrors syncPriority in lib/socialSyncSchedule.ts):
---   0 hot    approved reel posted in the last 3 days (views and earnings move fastest)
---   1 warm   approved reel posted in the last 14 days
---   2 review a reel is waiting for review (the team needs its views to decide)
---   3 cool   approved reel posted in the last 30 days
---   4 idle   nothing approved or pending
--- Within a rank, the most overdue goes first. An account overdue by more than a day is lifted to rank 2, so a slow
+-- their reels and how recently they were linked (mirrors syncPriority in lib/socialSyncSchedule.ts):
+--   0 hot           approved reel posted in the last 3 days (views and earnings move fastest)
+--   1 first_review  the creator's first reel is waiting for review (nothing approved yet)
+--   2 new           linked in the last 2 days, first reel not posted yet
+--   3 warm          approved reel posted in the last 14 days
+--   4 review        a reel is waiting for review (the team needs its views to decide)
+--   5 cool          approved reel posted in the last 30 days
+--   6 settling      linked 2-7 days ago, first reel not posted yet
+--   7 idle          nothing approved or pending
+-- Within a rank, the most overdue goes first. An account overdue by more than a day is lifted to rank 4, so a slow
 -- tier is delayed but never starved. The application sets how often each tier is due; this only decides the order.
 
 create index if not exists social_account_posts_sync_priority
@@ -17,17 +20,28 @@ create index if not exists social_account_posts_sync_priority
 create or replace function public.social_sync_priority(p_account_id uuid)
 returns smallint
 language sql stable security definer set search_path = '' as $$
-  select case
-    when exists (select 1 from public.social_account_posts p where p.account_id = p_account_id and p.removed_at is null
-                   and p.status = 'approved' and p.posted_at >= now() - interval '3 days') then 0
-    when exists (select 1 from public.social_account_posts p where p.account_id = p_account_id and p.removed_at is null
-                   and p.status = 'approved' and p.posted_at >= now() - interval '14 days') then 1
-    when exists (select 1 from public.social_account_posts p where p.account_id = p_account_id and p.removed_at is null
-                   and p.status = 'submitted') then 2
-    when exists (select 1 from public.social_account_posts p where p.account_id = p_account_id and p.removed_at is null
-                   and p.status = 'approved' and p.posted_at >= now() - interval '30 days') then 3
-    else 4
-  end::smallint;
+  with reels as (
+    select
+      max(p.posted_at) filter (where p.status = 'approved' and p.removed_at is null) as newest_approved,
+      bool_or(p.status = 'approved') as ever_approved,
+      bool_or(p.status = 'submitted' and p.removed_at is null) as pending,
+      bool_or(p.removed_at is null and p.status <> 'rejected') as has_live
+    from public.social_account_posts p
+    where p.account_id = p_account_id
+  ), account as (
+    select a.linked_at from public.linked_social_accounts a where a.id = p_account_id
+  )
+  select (case
+    when r.newest_approved >= now() - interval '3 days' then 0
+    when coalesce(r.pending, false) and not coalesce(r.ever_approved, false) then 1
+    when not coalesce(r.has_live, false) and not coalesce(r.ever_approved, false) and a.linked_at >= now() - interval '2 days' then 2
+    when r.newest_approved >= now() - interval '14 days' then 3
+    when coalesce(r.pending, false) then 4
+    when r.newest_approved >= now() - interval '30 days' then 5
+    when not coalesce(r.has_live, false) and not coalesce(r.ever_approved, false) and a.linked_at >= now() - interval '7 days' then 6
+    else 7
+  end)::smallint
+  from reels r left join account a on true;
 $$;
 revoke all on function public.social_sync_priority(uuid) from public, anon, authenticated;
 grant execute on function public.social_sync_priority(uuid) to service_role;
@@ -46,7 +60,7 @@ language sql security definer set search_path = '' as $$
       and (lower(a.platform) ~ 'insta|\mig\M|reels' or (p_youtube_enabled and lower(a.platform) ~ 'youtube|\myt\M|shorts'))
     order by
       least(public.social_sync_priority(a.id),
-            case when coalesce(a.next_sync_at, a.linked_at) < now() - interval '1 day' then 2 else 4 end),
+            case when coalesce(a.next_sync_at, a.linked_at) < now() - interval '1 day' then 4 else 7 end),
       coalesce(a.next_sync_at, a.linked_at), a.id
     limit greatest(1, least(coalesce(p_limit, 2), 12))
     for update skip locked
@@ -58,11 +72,12 @@ $$;
 revoke all on function public.claim_social_sync_accounts(integer, uuid, boolean, boolean) from public, anon, authenticated;
 grant execute on function public.claim_social_sync_accounts(integer, uuid, boolean, boolean) to service_role;
 
--- One-time: spread the existing backlog of idle accounts over the next 6 hours instead of syncing them all at once.
--- Accounts with approved or pending reels stay due now, so they are caught up first.
+-- One-time: spread the existing backlog of idle accounts over the next 8 hours (their interval) instead of syncing
+-- them all at once.
+-- Every other tier (approved or pending reels, newly linked creators) stays due now, so it is caught up first.
 update public.linked_social_accounts a
-   set next_sync_at = now() + (random() * interval '6 hours')
+   set next_sync_at = now() + (random() * interval '8 hours')
  where a.status = 'active'
    and coalesce(a.next_sync_at, '-infinity'::timestamptz) <= now()
    and (a.sync_locked_until is null or a.sync_locked_until <= now())
-   and public.social_sync_priority(a.id) = 4;
+   and public.social_sync_priority(a.id) = 7;

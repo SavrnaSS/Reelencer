@@ -371,9 +371,9 @@ async function performSyncAccount(sb: Sb, account: Row, configOverride?: SyncCon
 
     const finished = Date.now();
     const values = { sync_status: "ok", last_synced_at: new Date(finished).toISOString(), sync_error: "", sync_error_code: "", sync_failures: 0,
-      // Recently approved reels drive earnings and gain views fastest, so those accounts are checked most often;
-      // a reel just discovered here is now waiting for review (see syncPriority).
-      next_sync_at: new Date(finished + adaptiveSyncInterval(String(account.platform), syncPriority(discoveredReel ? [...posts, { status: "submitted" }] : posts, finished))).toISOString(),
+      // Recently approved reels and a new creator's first reel are checked most often; a reel just discovered here
+      // is now waiting for review (see syncPriority).
+      next_sync_at: new Date(finished + adaptiveSyncInterval(String(account.platform), syncPriority(discoveredReel ? [...posts, { status: "submitted" }] : posts, finished, account.linked_at))).toISOString(),
       sync_provider: fetched.provider ?? "youtube", sync_locked_until: null, sync_lock_token: null,
       ...("profile_health" in account ? { profile_health: { status: "healthy", checkedAt: new Date(finished).toISOString(), missingChecks: 0 } } : {}),
       ...(fetched.externalId ? { external_id: fetched.externalId } : {}) };

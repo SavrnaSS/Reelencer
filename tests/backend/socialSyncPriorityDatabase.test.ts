@@ -20,8 +20,12 @@ before(async () => {
 after(async () => { await db.close(); });
 beforeEach(async () => { await db.exec("truncate public.linked_social_accounts, public.social_account_posts"); });
 
-async function account(due = "now() - interval '1 minute'") {
-  return (await db.query<{ id: string }>(`insert into public.linked_social_accounts(platform,next_sync_at) values('Instagram', ${due}) returning id`)).rows[0].id;
+// Accounts are linked 30 days ago unless a test is about newly linked accounts.
+async function account(due = "now() - interval '1 minute'", linkedDaysAgo = 30) {
+  return (await db.query<{ id: string }>(
+    `insert into public.linked_social_accounts(platform,next_sync_at,linked_at) values('Instagram', ${due}, now() - make_interval(days => $1)) returning id`,
+    [linkedDaysAgo],
+  )).rows[0].id;
 }
 async function reel(accountId: string, status: string, daysAgo: number, removed = false) {
   await db.query(
@@ -39,7 +43,26 @@ test("each account's rank follows its reels", async () => {
   const cool = await account(); await reel(cool, "approved", 20);
   const idle = await account(); await reel(idle, "rejected", 1);
   const removed = await account(); await reel(removed, "approved", 1, true);
-  assert.deepEqual(await Promise.all([hot, warm, review, cool, idle, removed].map(priority)), [0, 1, 2, 3, 4, 4]);
+  assert.deepEqual(await Promise.all([hot, warm, review, cool, idle, removed].map(priority)), [0, 3, 4, 5, 7, 7]);
+});
+
+test("a new creator's first reel ranks right after hot, and waiting for it eases off as the account settles", async () => {
+  const firstReview = await account("now() - interval '1 minute'", 60); await reel(firstReview, "submitted", 0);
+  const fresh = await account("now() - interval '1 minute'", 1);
+  const freshRejected = await account("now() - interval '1 minute'", 1); await reel(freshRejected, "rejected", 0);
+  const settling = await account("now() - interval '1 minute'", 4);
+  const old = await account("now() - interval '1 minute'", 10);
+  const veteran = await account("now() - interval '1 minute'", 1); await reel(veteran, "approved", 60, true); await reel(veteran, "submitted", 0);
+  assert.deepEqual(await Promise.all([firstReview, fresh, freshRejected, settling, old, veteran].map(priority)), [1, 2, 2, 6, 7, 4]);
+});
+
+test("first reels are claimed before established accounts' routine checks", async () => {
+  const cool = await account("now() - interval '3 hours'"); await reel(cool, "approved", 20);
+  const warm = await account("now() - interval '2 hours'"); await reel(warm, "approved", 7);
+  const fresh = await account("now() - interval '5 minutes'", 1);
+  const firstReview = await account("now() - interval '1 minute'", 60); await reel(firstReview, "submitted", 0);
+  const hot = await account("now() - interval '1 minute'"); await reel(hot, "approved", 1);
+  assert.deepEqual(await claim(5), [hot, firstReview, fresh, warm, cool]);
 });
 
 test("when more accounts are due than fit in a run, recently approved reels go first", async () => {
@@ -64,14 +87,14 @@ test("accounts not yet due are never claimed, whatever their rank", async () => 
   assert.deepEqual(await claim(), []);
 });
 
-test("the one-time backlog spread moves only idle accounts, within the next 6 hours", async () => {
+test("the one-time backlog spread moves only idle accounts, within the next 8 hours", async () => {
   const idle = await account("now() - interval '4 days'");
   const hot = await account("now() - interval '4 days'"); await reel(hot, "approved", 1);
   const pending = await account("now() - interval '4 days'"); await reel(pending, "submitted", 2);
   await db.exec(migration);
   const due = async (id: string) => (await db.query<{ s: number }>("select extract(epoch from next_sync_at - now())::float8 as s from public.linked_social_accounts where id=$1", [id])).rows[0].s;
   const idleIn = await due(idle);
-  assert.ok(idleIn > 0 && idleIn <= 6 * 3600, `idle account rescheduled within 6 h (got ${idleIn}s)`);
+  assert.ok(idleIn > 0 && idleIn <= 8 * 3600, `idle account rescheduled within 8 h (got ${idleIn}s)`);
   assert.ok((await due(hot)) < 0, "hot account stays due now");
   assert.ok((await due(pending)) < 0, "pending-review account stays due now");
 });
