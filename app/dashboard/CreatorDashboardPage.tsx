@@ -19,7 +19,7 @@ import DashboardJobsView, { type JobPosting } from "./DashboardJobsView";
 import AccountSetupPanel from "./AccountSetupPanel";
 import WhatsAppGroupInvite from "./WhatsAppGroupInvite";
 import ClientTasksCard, { CLIENT_TASKS_ANCHOR } from "./ClientTasksCard";
-import { isClientTaskGig } from "@/lib/clientTasks";
+import { isClientTaskGig, type ClientTaskSummary } from "@/lib/clientTasks";
 import AccountSetupCountdown from "./AccountSetupCountdown";
 import GigSampleReel from "./GigSampleReel";
 import SocialAccountsView from "./SocialAccountsView";
@@ -3629,6 +3629,8 @@ export default function DashboardPage() {
   const [platformFilter, setPlatformFilter] = useState("All");
   const [locationFilter, setLocationFilter] = useState("All regions");
   const [selectedGigId, setSelectedGigId] = useState<string | null>(location.intent === "details" ? location.gigId : null);
+  // Client-task progress reported by the Your clients card, so the next steps reflect it. Keyed by application.
+  const [clientTaskProgress, setClientTaskProgress] = useState<{ applicationId: string; summary: ClientTaskSummary } | null>(null);
   const [selectedGigIntent, setSelectedGigIntent] = useState<"details" | "apply">("details");
   const [proposalDeskOpen, setProposalDeskOpen] = useState(false);
   const [proposalPitch, setProposalPitch] = useState("");
@@ -6124,15 +6126,37 @@ export default function DashboardPage() {
                                             },
                                           ]
                                         : isClientTaskGig(selectedGig)
-                                        ? [
-                                            {
-                                              title: "Send each client you sign up",
-                                              body: "Add their email under Your clients below. The team verifies every sign-up.",
-                                              done: false,
-                                              action: { label: "Send clients", onClick: () => { const el = document.getElementById(CLIENT_TASKS_ANCHOR); el?.scrollIntoView({ behavior: "smooth", block: "start" }); el?.focus({ preventScroll: true }); } },
-                                            },
-                                            { title: "Get paid per verified client", body: `${selectedGig.payout} per approved client goes to your wallet.`, done: false, action: { label: `Open ${strings.nav.wallet}`, onClick: () => navigateFromView("wallet") } },
-                                          ]
+                                        ? (() => {
+                                            const tasks = clientTaskProgress?.applicationId === String(selectedGigApplication?.id) ? clientTaskProgress.summary : null;
+                                            const toCard = () => { const el = document.getElementById(CLIENT_TASKS_ANCHOR); el?.scrollIntoView({ behavior: "smooth", block: "start" }); el?.focus({ preventScroll: true }); };
+                                            return [
+                                              {
+                                                title: tasks?.total ? "Keep sending clients" : "Send each client you sign up",
+                                                body: tasks?.total
+                                                  ? "Every new client you sign up earns again. Send each one below."
+                                                  : groupLink
+                                                    ? "Find clients with the guide in the WhatsApp group, then add each one's email below."
+                                                    : "Add each client's email under Your clients below. The team verifies every sign-up.",
+                                                done: !!tasks?.total,
+                                                stats: tasks?.total
+                                                  ? ([
+                                                      { label: `${tasks.total} sent`, tone: "neutral" },
+                                                      tasks.approved ? { label: `${tasks.approved} approved`, tone: "good" } : null,
+                                                      tasks.pending ? { label: `${tasks.pending} in review`, tone: "wait" } : null,
+                                                      tasks.rejected ? { label: `${tasks.rejected} not accepted`, tone: "bad" } : null,
+                                                    ].filter(Boolean) as StepStat[])
+                                                  : undefined,
+                                                action: { label: tasks?.total ? "Send more" : "Send clients", onClick: toCard },
+                                              },
+                                              {
+                                                title: tasks?.approved ? "Earning per client" : "Get paid per verified client",
+                                                body: tasks?.approved ? "Credited to your wallet as each client is verified." : `${selectedGig.payout} per approved client goes to your wallet.`,
+                                                done: !!tasks?.approved,
+                                                amount: tasks?.earnedINR ? { value: formatMoney(tasks.earnedINR), caption: "earned so far" } : tasks?.pendingINR ? { value: formatMoney(tasks.pendingINR), caption: "in review" } : undefined,
+                                                action: { label: `Open ${strings.nav.wallet}`, onClick: () => navigateFromView("wallet") },
+                                              },
+                                            ];
+                                          })()
                                         : [
                                             {
                                               title: "Receive your assignment",
@@ -6322,6 +6346,9 @@ export default function DashboardPage() {
                                   applicationId={String(selectedGigApplication.id)}
                                   gig={{ title: selectedGig.title, company: selectedGig.company }}
                                   ownEmail={profileEmail}
+                                  groupLink={selectedGigApplication.proposal?.whatsappLink ?? null}
+                                  groupJoined={!!selectedGigApplication.proposal?.groupJoinedConfirmed}
+                                  onSummary={(summary) => setClientTaskProgress({ applicationId: String(selectedGigApplication.id), summary })}
                                 />
                               ) : null}
 

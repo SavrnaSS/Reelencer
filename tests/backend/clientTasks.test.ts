@@ -77,3 +77,16 @@ test("signals flag throwaway inboxes, self-referrals, look-alikes, bursts and hi
   const history = [...Array.from({ length: 3 }, (_, i) => task(`r${i}`, `r${i}@a${i}.com`, { status: "Rejected" })), ...Array.from({ length: 2 }, (_, i) => task(`p${i}`, `p${i}@b${i}.com`, { status: "Approved" }))];
   assert.ok(ids(clientTaskSignals(task("new", "new@c.com"), { creatorTasks: history })).includes("history"));
 });
+
+test("common domain typos get a suggestion; real business domains don't", async () => {
+  const { suggestEmailFix } = await import("../../lib/clientTasks");
+  assert.equal(suggestEmailFix("riya@gmial.com"), "riya@gmail.com");
+  assert.equal(suggestEmailFix("riya@gmail.con"), "riya@gmail.com");
+  assert.equal(suggestEmailFix("riya@gmai.com"), "riya@gmail.com");
+  assert.equal(suggestEmailFix("riya@hotmial.com"), "riya@hotmail.com");
+  assert.equal(suggestEmailFix("riya@yaho.com"), "riya@yahoo.com");
+  assert.equal(suggestEmailFix("riya@gmail.com"), null);
+  assert.equal(suggestEmailFix("owner@riyastore.in"), null);
+  assert.equal(suggestEmailFix("sales@mail.com"), null);
+  assert.equal(suggestEmailFix("hi@live.in"), null);
+});

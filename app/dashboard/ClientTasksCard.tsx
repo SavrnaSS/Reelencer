@@ -3,13 +3,14 @@
 import { apiFetch as fetch } from "@/lib/api/client";
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
-  CLIENT_TASK_LIMITS, clientEmailProblem, normalizeClientEmail, parseClientEmails,
+  CLIENT_TASK_LIMITS, clientEmailProblem, normalizeClientEmail, parseClientEmails, suggestEmailFix,
   type ClientTask, type ClientTaskStatus, type ClientTaskSummary,
 } from "@/lib/clientTasks";
 import { Button, Icon as UiIcon, Skeleton, cx, formatMoney, formatRelative as relativeTime } from "./dashboardUi";
+import { WhatsAppGlyph } from "./WhatsAppGroupInvite";
 
-// The creator's side of client tasks: after approval on a Project gig paid per task, send each client you signed up
-// (their email, optional proof), watch each one get verified, and see what's been earned.
+// The creator's side of client tasks: after approval on a Project gig paid per task, they find clients using the
+// guide shared in the onboarding WhatsApp group, send each client's email here, and get paid per verified client.
 
 export const CLIENT_TASKS_ANCHOR = "client-tasks";
 
@@ -25,10 +26,10 @@ type Filter = "all" | ClientTaskStatus;
 const fieldClass =
   "h-11 w-full min-w-0 rounded-lg border bg-white px-3 text-[16px] text-[#1a201c] shadow-[0_1px_2px_rgba(26,32,28,0.04)] outline-none transition placeholder:text-[#9aa29c] focus:ring-2 sm:text-[14px]";
 const fieldTone = (error?: string | null) => (error ? "border-[#e7a19a] focus:border-[#d03b3b] focus:ring-[#d03b3b]/15" : "border-[#d9ddd8] focus:border-[#7fa58c] focus:ring-[#2e7d4f]/20");
-const STATUS: Record<ClientTaskStatus, { label: string; chip: string; dot: string }> = {
-  Pending: { label: "In review", chip: "bg-[#fff6e5] text-[#8a5a12]", dot: "bg-[#d39b2a]" },
-  Approved: { label: "Approved", chip: "bg-[#ebf5ee] text-[#1f6b3d]", dot: "bg-[#2e7d4f]" },
-  Rejected: { label: "Not accepted", chip: "bg-[#fdecea] text-[#b42318]", dot: "bg-[#d04437]" },
+const STATUS: Record<ClientTaskStatus, { label: string; chip: string; dot: string; hint: string }> = {
+  Pending: { label: "In review", chip: "bg-[#fff6e5] text-[#8a5a12]", dot: "bg-[#d39b2a]", hint: "The team is checking the sign-up. You'll get an email once it's reviewed." },
+  Approved: { label: "Approved", chip: "bg-[#ebf5ee] text-[#1f6b3d]", dot: "bg-[#2e7d4f]", hint: "Verified and paid to your wallet." },
+  Rejected: { label: "Not accepted", chip: "bg-[#fdecea] text-[#b42318]", dot: "bg-[#d04437]", hint: "Not paid. The reason is under each client." },
 };
 const PAGE = 8;
 /** "Just now" reads oddly mid-sentence ("Sent Just now"). */
@@ -36,11 +37,17 @@ const formatRelative = (value?: string) => {
   const text = relativeTime(value);
   return text === "Just now" ? "just now" : text;
 };
+const Spinner = () => <span className="h-3.5 w-3.5 animate-spin rounded-[999px] border-2 border-white/40 border-t-white" aria-hidden="true" />;
 
-export default function ClientTasksCard({ applicationId, gig, ownEmail }: {
+export default function ClientTasksCard({ applicationId, gig, ownEmail, groupLink, groupJoined, onSummary }: {
   applicationId: string;
   gig: { title: string; company: string };
   ownEmail?: string | null;
+  /** The onboarding WhatsApp group, where the hiring team shares how to find and approach clients. */
+  groupLink?: string | null;
+  groupJoined?: boolean;
+  /** Lets the gig page show real progress in its next steps. */
+  onSummary?: (summary: ClientTaskSummary, rateINR: number | null) => void;
 }) {
   const uid = useId();
   const [data, setData] = useState<Data | null>(null);
@@ -59,19 +66,26 @@ export default function ClientTasksCard({ applicationId, gig, ownEmail }: {
   const [filter, setFilter] = useState<Filter>("all");
   const [query, setQuery] = useState("");
   const [shown, setShown] = useState(PAGE);
+  const [removing, setRemoving] = useState<{ id: string; busy: boolean; error?: string } | null>(null);
   const emailRef = useRef<HTMLInputElement>(null);
+  const summaryRef = useRef(onSummary);
+  useEffect(() => { summaryRef.current = onSummary; }, [onSummary]);
 
+  const apply = useCallback((next: Data) => {
+    setData(next);
+    summaryRef.current?.(next.summary, next.rateINR);
+  }, []);
   const load = useCallback(async () => {
     try {
       const res = await fetch(`/api/gig-tasks?applicationId=${encodeURIComponent(applicationId)}`, { cache: "no-store" });
       const payload = await res.json().catch(() => null);
       if (!res.ok) throw new Error(payload?.error || "Couldn't load your clients.");
-      setData(payload as Data);
+      apply(payload as Data);
       setLoadError(null);
     } catch (error) {
       setLoadError(error instanceof Error ? error.message : "Couldn't load your clients.");
     }
-  }, [applicationId]);
+  }, [applicationId, apply]);
   useEffect(() => { void load(); }, [load]);
   // Reviews land while the page is open: read again when the creator comes back to the tab.
   useEffect(() => {
@@ -83,6 +97,8 @@ export default function ClientTasksCard({ applicationId, gig, ownEmail }: {
   const sent = useMemo(() => new Set((data?.tasks ?? []).map((t) => t.clientEmail)), [data]);
   const remaining = data?.limits.remainingToday ?? CLIENT_TASK_LIMITS.perDay;
   const rate = data?.rateINR ?? null;
+  const pay = rate ? formatMoney(rate) : null;
+  const firstRun = !!data && data.summary.total === 0;
 
   // One client: live checks as they type, shown once they've left the field or tried to send.
   const normalized = normalizeClientEmail(email);
@@ -90,13 +106,15 @@ export default function ClientTasksCard({ applicationId, gig, ownEmail }: {
     : sent.has(normalized) ? "You've already sent this client."
     : clientEmailProblem(normalized, ownEmail);
   const showEmailProblem = touched || (normalized.includes("@") && normalized.length > 5 && !!emailProblem && !/valid email/.test(emailProblem));
+  const typo = normalized && !emailProblem ? suggestEmailFix(normalized) : null;
   const proofProblem = proof.trim() && !/^https:\/\/\S+$/i.test(proof.trim()) ? "Paste a link that starts with https://" : null;
 
-  // Paste a list: every email found, split into new, already sent, and rejected before sending.
+  // Paste a list: every email found, split into new, already sent, and refused before sending.
   const parsed = useMemo(() => parseClientEmails(paste), [paste]);
   const fresh = parsed.emails.filter((e) => !sent.has(e) && !clientEmailProblem(e, ownEmail));
   const already = parsed.emails.filter((e) => sent.has(e));
   const blocked = parsed.emails.filter((e) => !sent.has(e) && clientEmailProblem(e, ownEmail));
+  const typos = fresh.filter((e) => suggestEmailFix(e));
   const batch = fresh.slice(0, Math.min(CLIENT_TASK_LIMITS.batch, remaining));
 
   const send = async (entries: Array<{ email: string; name?: string; proofUrl?: string; note?: string }>) => {
@@ -111,7 +129,7 @@ export default function ClientTasksCard({ applicationId, gig, ownEmail }: {
       const payload = await res.json().catch(() => null);
       if (!res.ok) throw new Error(payload?.error || "Couldn't send. Please try again.");
       const { results: outcome, ...next } = payload as Data & { results: Result[] };
-      setData(next);
+      apply(next);
       setResults(outcome);
       setFilter("all");
       setShown(PAGE);
@@ -136,11 +154,23 @@ export default function ClientTasksCard({ applicationId, gig, ownEmail }: {
   const sendMany = async () => {
     if (!batch.length) return;
     const outcome = await send(batch.map((e) => ({ email: e })));
-    // Keep only what still needs attention in the box.
+    // Keep only what can still go through in the box.
     if (outcome) {
       const failed = new Set(outcome.filter((r) => !r.ok && RETRYABLE.has(r.code ?? "request_failed")).map((r) => r.email));
-      const left = [...fresh.slice(batch.length), ...batch.filter((e) => failed.has(e))];
-      setPaste(left.join("\n"));
+      setPaste([...fresh.slice(batch.length), ...batch.filter((e) => failed.has(e))].join("\n"));
+    }
+  };
+  const remove = async (id: string) => {
+    setRemoving({ id, busy: true });
+    try {
+      const res = await fetch("/api/gig-tasks", { method: "DELETE", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ applicationId, id }) });
+      const payload = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(payload?.error || "Couldn't remove it. Please try again.");
+      apply(payload as Data);
+      setRemoving(null);
+      setResults(null);
+    } catch (error) {
+      setRemoving({ id, busy: false, error: error instanceof Error ? error.message : "Couldn't remove it." });
     }
   };
 
@@ -150,6 +180,9 @@ export default function ClientTasksCard({ applicationId, gig, ownEmail }: {
   const counts: Record<Filter, number> = { all: tasks.length, Pending: data?.summary.pending ?? 0, Approved: data?.summary.approved ?? 0, Rejected: data?.summary.rejected ?? 0 };
   const okCount = results?.filter((r) => r.ok).length ?? 0;
   const failed = results?.filter((r) => !r.ok) ?? [];
+  const decided = (data?.summary.approved ?? 0) + (data?.summary.rejected ?? 0);
+  const acceptance = decided >= 3 ? Math.round(((data?.summary.approved ?? 0) / decided) * 100) : null;
+  const link = groupLink && /^https:\/\/\S+$/i.test(groupLink) ? groupLink : null;
 
   return (
     <section id={CLIENT_TASKS_ANCHOR} tabIndex={-1} aria-labelledby={`${uid}-title`} className="@container scroll-mt-24 overflow-hidden rounded-2xl border border-[#dfe3de] bg-white shadow-[0_1px_2px_rgba(26,32,28,0.04)] outline-none">
@@ -160,26 +193,79 @@ export default function ClientTasksCard({ applicationId, gig, ownEmail }: {
         <div className="min-w-0 flex-1">
           <h3 id={`${uid}-title`} className="text-[15.5px] font-semibold tracking-[-0.01em] text-[#1a201c]">Your clients</h3>
           <p className="mt-0.5 text-[12.5px] leading-5 text-[#616a64]">
-            Send the email of each client you sign up for {gig.company}. The team verifies every sign-up
-            {rate ? <> and adds <span className="font-semibold text-[#1f5131]">{formatMoney(rate)}</span> to your wallet for each one</> : " before it's paid"}.
+            {pay ? <>Earn <span className="font-semibold text-[#1f5131]">{pay}</span> for every client you sign up for {gig.company}.</> : <>Get paid for every client you sign up for {gig.company}.</>}{" "}
+            Send each one&apos;s email here and the team verifies it.
           </p>
         </div>
       </div>
 
-      {/* Earnings at a glance. */}
-      <dl className="mx-4 grid grid-cols-3 overflow-hidden rounded-xl border border-[#ebedea] bg-[#fafbf9] @md:mx-5">
-        {[
-          { label: "Earned", value: data ? formatMoney(data.summary.earnedINR) : null, sub: data ? `${data.summary.approved} approved` : "", tone: "text-[#1f5131]" },
-          { label: "In review", value: data ? formatMoney(data.summary.pendingINR) : null, sub: data ? `${data.summary.pending} client${data.summary.pending === 1 ? "" : "s"}` : "", tone: "text-[#8a5a12]" },
-          { label: "Not accepted", value: data ? String(data.summary.rejected) : null, sub: "not paid", tone: "text-[#1a201c]" },
-        ].map((stat, index) => (
-          <div key={stat.label} className={cx("min-w-0 px-3 py-2.5 @md:px-4 @md:py-3", index > 0 && "border-l border-[#ebedea]")}>
-            <dt className="truncate text-[11.5px] text-[#616a64]">{stat.label}</dt>
-            <dd className={cx("mt-0.5 truncate text-[16px] font-semibold tabular-nums @md:text-[18px]", stat.tone)}>{stat.value ?? <Skeleton className="h-5 w-14" />}</dd>
-            <dd className="truncate text-[11px] text-[#8a928c]">{stat.sub}</dd>
+      {/* Where the how-to lives: the hiring team already shared it in the onboarding group. Compact once they've started. */}
+      <div className={cx("mx-4 rounded-xl border border-[#cfe5d6] bg-[#f3faf5] @md:mx-5", firstRun || !data ? "p-3 @md:p-3.5" : "px-3 py-2")}>
+        <div className={cx("flex gap-3", firstRun || !data ? "flex-col @lg:flex-row @lg:items-center" : "items-center")}>
+          <div className="flex min-w-0 flex-1 items-start gap-2.5">
+            <span className={cx("flex shrink-0 items-center justify-center rounded-[999px] bg-[#25d366] text-white", firstRun || !data ? "h-9 w-9" : "h-7 w-7")}>
+              <WhatsAppGlyph className={firstRun || !data ? "h-5 w-5" : "h-4 w-4"} />
+            </span>
+            <div className="min-w-0">
+              <p className={cx("font-semibold text-[#173f27]", firstRun || !data ? "text-[13.5px]" : "text-[12.5px] leading-7")}>
+                {firstRun || !data ? "Your client guide is in the WhatsApp group" : "Client guide in the WhatsApp group"}
+              </p>
+              {firstRun || !data ? (
+                <p className="mt-0.5 text-[12.5px] leading-5 text-[#3d5a47]">
+                  {link
+                    ? `${gig.company} already shared how to find clients, what to say and the USA client guide in the onboarding group. Read it there before you reach out.`
+                    : `${gig.company} shares how to find clients and what to say in the onboarding group. The link appears here as soon as the team adds it.`}
+                </p>
+              ) : null}
+            </div>
           </div>
-        ))}
-      </dl>
+          {link ? (
+            <a
+              href={link} target="_blank" rel="noreferrer noopener"
+              className={cx("inline-flex shrink-0 items-center justify-center gap-1.5 whitespace-nowrap rounded-lg font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2e7d4f]/45",
+                firstRun || !data ? "h-10 w-full bg-[#1f6b3d] px-4 text-[13px] text-white hover:bg-[#185a33] @lg:w-auto" : "h-8 px-2.5 text-[12.5px] text-[#1f6b3d] hover:bg-[#e3f1e7]")}
+            >
+              {groupJoined ? "Open group" : "Join group"}<UiIcon.External className="h-3.5 w-3.5" />
+            </a>
+          ) : null}
+        </div>
+      </div>
+
+      {/* First visit: how it works. After that: what's been earned. */}
+      {firstRun ? (
+        <ol className="mx-4 mt-3 grid gap-2 @md:mx-5 @lg:grid-cols-3">
+          {[
+            { title: "Find a client", body: "Use the group's guide to find businesses and pitch them." },
+            { title: "They sign up", body: `With their own email, and finish onboarding with ${gig.company}.` },
+            { title: "Send their email here", body: pay ? `Once the team verifies it, ${pay} goes to your wallet.` : "Once the team verifies it, it's paid to your wallet." },
+          ].map((step, index) => (
+            <li key={step.title} className="flex gap-2.5 rounded-xl border border-[#ebedea] bg-[#fafbf9] p-3 @lg:flex-col @lg:gap-2">
+              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[999px] bg-[#1f2b24] text-[11.5px] font-bold text-white">{index + 1}</span>
+              <span className="min-w-0">
+                <span className="block text-[13px] font-semibold text-[#1a201c]">{step.title}</span>
+                <span className="mt-0.5 block text-[12px] leading-5 text-[#616a64]">{step.body}</span>
+              </span>
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <dl className="mx-4 mt-3 grid grid-cols-3 overflow-hidden rounded-xl border border-[#ebedea] bg-[#fafbf9] @md:mx-5">
+          {[
+            { label: "Earned", value: data ? formatMoney(data.summary.earnedINR) : null, sub: data ? `${data.summary.approved} approved` : "", tone: "text-[#1f5131]", filter: "Approved" as const },
+            { label: "In review", value: data ? formatMoney(data.summary.pendingINR) : null, sub: data ? `${data.summary.pending} client${data.summary.pending === 1 ? "" : "s"}` : "", tone: "text-[#8a5a12]", filter: "Pending" as const },
+            { label: "Not accepted", value: data ? String(data.summary.rejected) : null, sub: acceptance !== null ? `${acceptance}% accepted` : "not paid", tone: "text-[#1a201c]", filter: "Rejected" as const },
+          ].map((stat, index) => (
+            <div key={stat.label} className={cx("min-w-0", index > 0 && "border-l border-[#ebedea]")}>
+              <button type="button" disabled={!data} onClick={() => { setFilter(stat.filter); setShown(PAGE); document.getElementById(`${uid}-list`)?.scrollIntoView({ behavior: "smooth", block: "nearest" }); }}
+                className="block w-full px-3 py-2.5 text-left transition hover:bg-[#f3f5f2] focus-visible:bg-[#f3f5f2] focus-visible:outline-none @md:px-4 @md:py-3">
+                <dt className="truncate text-[11.5px] text-[#616a64]">{stat.label}</dt>
+                <dd className={cx("mt-0.5 truncate text-[16px] font-semibold tabular-nums @md:text-[18px]", stat.tone)}>{stat.value ?? <Skeleton className="h-5 w-14" />}</dd>
+                <dd className="truncate text-[11px] text-[#8a928c]">{stat.sub}</dd>
+              </button>
+            </div>
+          ))}
+        </dl>
+      )}
 
       {/* Send clients. */}
       <div className="m-4 rounded-xl border border-[#ebedea] p-3 @md:m-5 @md:p-4">
@@ -207,8 +293,16 @@ export default function ClientTasksCard({ applicationId, gig, ownEmail }: {
                 placeholder="client@business.com" aria-invalid={!!(showEmailProblem && emailProblem)} aria-describedby={`${uid}-email-hint`}
                 className={cx(fieldClass, "mt-1.5", fieldTone(showEmailProblem ? emailProblem : null))}
               />
-              <p id={`${uid}-email-hint`} className={cx("mt-1 text-[12px] leading-5", showEmailProblem && emailProblem ? "text-[#b42318]" : "text-[#7a827c]")}>
-                {showEmailProblem && emailProblem ? emailProblem : normalized && !emailProblem ? <span className="inline-flex items-center gap-1 text-[#1f6b3d]"><UiIcon.Check className="h-3 w-3" />Looks good</span> : "The email the client signed up with."}
+              <p id={`${uid}-email-hint`} aria-live="polite" className={cx("mt-1 text-[12px] leading-5", showEmailProblem && emailProblem ? "text-[#b42318]" : "text-[#7a827c]")}>
+                {showEmailProblem && emailProblem ? emailProblem
+                  : typo ? (
+                    <span className="text-[#8a5a12]">
+                      Did you mean <span className="font-semibold">{typo}</span>?{" "}
+                      <button type="button" onClick={() => { setEmail(typo); emailRef.current?.focus(); }} className="font-semibold text-[#1f6b3d] underline underline-offset-2">Use it</button>
+                    </span>
+                  )
+                  : normalized && !emailProblem ? <span className="inline-flex items-center gap-1 text-[#1f6b3d]"><UiIcon.Check className="h-3 w-3" />Looks good</span>
+                  : "The email the client signed up with."}
               </p>
             </div>
 
@@ -230,14 +324,14 @@ export default function ClientTasksCard({ applicationId, gig, ownEmail }: {
               </div>
             ) : (
               <button type="button" onClick={() => setDetails(true)} className="text-[12.5px] font-semibold text-[#2b5d4a] underline-offset-2 hover:underline">
-                + Add name, proof or a note
+                + Add name, proof or a note <span className="font-normal text-[#7a827c]">(faster approval)</span>
               </button>
             )}
 
-            <div className="flex flex-col-reverse gap-2 @md:flex-row @md:items-center @md:justify-between">
-              <p className="text-[11.5px] leading-5 text-[#7a827c]">Each client can be sent once. Fake, temporary and self-referred emails aren&apos;t paid.</p>
-              <Button type="submit" variant="primary" disabled={sending || !data || remaining <= 0} className="w-full @md:w-auto">
-                {sending ? <span className="h-3.5 w-3.5 animate-spin rounded-[999px] border-2 border-white/40 border-t-white" /> : null}
+            <div className="flex flex-col gap-2 @md:flex-row @md:items-center @md:justify-between">
+              <Rules company={gig.company} />
+              <Button type="submit" variant="primary" disabled={sending || !data || remaining <= 0} className="h-10 w-full @md:h-9 @md:w-auto">
+                {sending ? <Spinner /> : null}
                 {remaining <= 0 ? "Daily limit reached" : "Send for review"}
               </Button>
             </div>
@@ -253,18 +347,26 @@ export default function ClientTasksCard({ applicationId, gig, ownEmail }: {
               />
             </div>
             {paste.trim() ? (
-              <div className="flex flex-wrap gap-1.5 text-[11.5px] font-semibold" aria-live="polite">
-                <span className="rounded-[999px] bg-[#ebf5ee] px-2 py-0.5 text-[#1f6b3d]">{fresh.length} new</span>
-                {already.length ? <span className="rounded-[999px] bg-[#f1f3f0] px-2 py-0.5 text-[#4b544e]">{already.length} already sent</span> : null}
-                {blocked.length ? <span title={blocked.join(", ")} className="rounded-[999px] bg-[#fdecea] px-2 py-0.5 text-[#b42318]">{blocked.length} not allowed</span> : null}
-                {parsed.invalid.length ? <span title={parsed.invalid.join(", ")} className="rounded-[999px] bg-[#fdecea] px-2 py-0.5 text-[#b42318]">{parsed.invalid.length} not an email</span> : null}
-                {fresh.length > batch.length ? <span className="rounded-[999px] bg-[#fff6e5] px-2 py-0.5 text-[#8a5a12]">{batch.length} go now, the rest after</span> : null}
+              <div className="space-y-1.5" aria-live="polite">
+                <div className="flex flex-wrap gap-1.5 text-[11.5px] font-semibold">
+                  <span className="rounded-[999px] bg-[#ebf5ee] px-2 py-0.5 text-[#1f6b3d]">{fresh.length} new</span>
+                  {already.length ? <span className="rounded-[999px] bg-[#f1f3f0] px-2 py-0.5 text-[#4b544e]">{already.length} already sent</span> : null}
+                  {blocked.length ? <span title={blocked.join(", ")} className="rounded-[999px] bg-[#fdecea] px-2 py-0.5 text-[#b42318]">{blocked.length} not allowed</span> : null}
+                  {parsed.invalid.length ? <span title={parsed.invalid.join(", ")} className="rounded-[999px] bg-[#fdecea] px-2 py-0.5 text-[#b42318]">{parsed.invalid.length} not an email</span> : null}
+                  {fresh.length > batch.length ? <span className="rounded-[999px] bg-[#fff6e5] px-2 py-0.5 text-[#8a5a12]">{batch.length} go now, the rest after</span> : null}
+                </div>
+                {typos.length ? (
+                  <p className="text-[12px] leading-5 text-[#8a5a12]">
+                    {typos.length === 1 ? "1 email looks mistyped" : `${typos.length} emails look mistyped`}: {typos.slice(0, 2).map((e) => `${e} → ${suggestEmailFix(e)}`).join(", ")}{typos.length > 2 ? "…" : ""}{" "}
+                    <button type="button" onClick={() => setPaste(parsed.emails.map((e) => suggestEmailFix(e) ?? e).join("\n"))} className="font-semibold text-[#1f6b3d] underline underline-offset-2">Fix {typos.length === 1 ? "it" : "all"}</button>
+                  </p>
+                ) : null}
               </div>
             ) : null}
-            <div className="flex flex-col-reverse gap-2 @md:flex-row @md:items-center @md:justify-between">
-              <p className="text-[11.5px] leading-5 text-[#7a827c]">Up to {CLIENT_TASK_LIMITS.batch} at a time. Add proof for a client from &ldquo;One client&rdquo;.</p>
-              <Button variant="primary" disabled={sending || !batch.length} onClick={() => void sendMany()} className="w-full @md:w-auto">
-                {sending ? <span className="h-3.5 w-3.5 animate-spin rounded-[999px] border-2 border-white/40 border-t-white" /> : null}
+            <div className="flex flex-col gap-2 @md:flex-row @md:items-center @md:justify-between">
+              <p className="text-[11.5px] leading-5 text-[#7a827c]">Up to {CLIENT_TASK_LIMITS.batch} at a time. To add proof for a client, use &ldquo;One client&rdquo;.</p>
+              <Button variant="primary" disabled={sending || !batch.length} onClick={() => void sendMany()} className="h-10 w-full @md:h-9 @md:w-auto">
+                {sending ? <Spinner /> : null}
                 {batch.length ? `Send ${batch.length} for review` : "Send for review"}
               </Button>
             </div>
@@ -274,9 +376,12 @@ export default function ClientTasksCard({ applicationId, gig, ownEmail }: {
         {sendError ? <p role="alert" className="mt-3 rounded-lg bg-[#fdf2f1] px-3 py-2 text-[12.5px] text-[#8e1f1a]">{sendError}</p> : null}
         {results ? (
           <div role="status" className={cx("mt-3 rounded-lg px-3 py-2.5 text-[12.5px]", failed.length ? "bg-[#fff8e8] text-[#6b4a05]" : "bg-[#f1f8f3] text-[#1d5c36]")}>
-            <p className="flex items-center gap-1.5 font-semibold">
-              {okCount ? <UiIcon.Check className="h-3.5 w-3.5" /> : null}
-              {okCount ? `${okCount} sent for review.` : "Nothing was sent."}{failed.length ? ` ${failed.length} couldn't be sent:` : " You'll see each one here once it's verified."}
+            <p className="flex items-start gap-1.5 font-semibold">
+              {okCount ? <UiIcon.Check className="mt-0.5 h-3.5 w-3.5 shrink-0" /> : null}
+              <span>
+                {okCount ? `${okCount === 1 ? "Sent" : `${okCount} sent`} for review.` : "Nothing was sent."}
+                {failed.length ? ` ${failed.length} couldn't be sent:` : ` You'll get an email once ${okCount === 1 ? "it's" : "they're"} reviewed${pay ? `, and ${pay} each when approved` : ""}.`}
+              </span>
             </p>
             {failed.length ? (
               <ul className="mt-1 space-y-0.5">
@@ -289,7 +394,7 @@ export default function ClientTasksCard({ applicationId, gig, ownEmail }: {
       </div>
 
       {/* What was sent, and what happened to it. */}
-      <div className="border-t border-[#ebedea] px-4 pb-4 pt-3 @md:px-5 @md:pb-5">
+      <div id={`${uid}-list`} className="scroll-mt-24 border-t border-[#ebedea] px-4 pb-4 pt-3 @md:px-5 @md:pb-5">
         <div className="flex flex-col gap-2 @lg:flex-row @lg:items-center @lg:justify-between">
           <div role="tablist" aria-label="Filter clients" className="dashboard-chip-scroller -mx-1 flex gap-1 overflow-x-auto px-1">
             {([["all", "All"], ["Pending", "In review"], ["Approved", "Approved"], ["Rejected", "Not accepted"]] as const).map(([id, label]) => (
@@ -307,6 +412,7 @@ export default function ClientTasksCard({ applicationId, gig, ownEmail }: {
             </label>
           ) : null}
         </div>
+        {filter !== "all" && counts[filter] ? <p className="mt-2 text-[12px] text-[#7a827c]">{STATUS[filter].hint}</p> : null}
 
         {!data ? (
           loadError ? (
@@ -318,14 +424,15 @@ export default function ClientTasksCard({ applicationId, gig, ownEmail }: {
           )
         ) : visible.length === 0 ? (
           <p className="mt-3 rounded-lg border border-dashed border-[#dfe2de] px-3.5 py-4 text-center text-[12.5px] text-[#7a827c]">
-            {tasks.length === 0 ? "No clients sent yet. Your first one shows up here right away." : "Nothing here with this filter."}
+            {tasks.length === 0 ? "No clients sent yet. Each one you send shows up here with its review status." : needle ? "No client matches that search." : "No clients here yet."}
           </p>
         ) : (
           <ul className="mt-3 divide-y divide-[#f0f1ee] overflow-hidden rounded-xl border border-[#ebedea]">
             {visible.slice(0, shown).map((task) => {
               const status = STATUS[task.status];
+              const confirming = removing?.id === task.id;
               return (
-                <li key={task.id} className="flex items-start gap-3 px-3 py-2.5 @md:px-3.5">
+                <li key={task.id} className="flex flex-wrap items-start gap-x-3 gap-y-2 px-3 py-2.5 @md:px-3.5">
                   <span className={cx("mt-1.5 h-2 w-2 shrink-0 rounded-[999px]", status.dot)} aria-hidden="true" />
                   <div className="min-w-0 flex-1">
                     <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
@@ -333,14 +440,26 @@ export default function ClientTasksCard({ applicationId, gig, ownEmail }: {
                       {task.clientName ? <span className="truncate text-[12px] text-[#7a827c]">{task.clientName}</span> : null}
                     </div>
                     {task.status === "Rejected" && task.reason ? <p className="mt-0.5 text-[12px] leading-5 text-[#8e1f1a] [overflow-wrap:anywhere]">{task.reason}</p> : null}
-                    <p className="mt-0.5 text-[11.5px] text-[#8a928c]">
-                      Sent {formatRelative(task.submittedAt)}{task.reviewedAt ? ` · reviewed ${formatRelative(task.reviewedAt)}` : ""}
+                    <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11.5px] text-[#8a928c]">
+                      <span>Sent {formatRelative(task.submittedAt)}{task.reviewedAt ? ` · reviewed ${formatRelative(task.reviewedAt)}` : ""}</span>
+                      {task.status === "Pending" && !confirming ? (
+                        <button type="button" onClick={() => setRemoving({ id: task.id, busy: false })} className="font-semibold text-[#616a64] underline-offset-2 hover:text-[#b42318] hover:underline">Remove</button>
+                      ) : null}
                     </p>
                   </div>
                   <div className="flex shrink-0 flex-col items-end gap-1">
                     <span className={cx("rounded-[999px] px-2 py-0.5 text-[11px] font-semibold", status.chip)}>{status.label}</span>
                     {task.status === "Approved" && task.rewardINR ? <span className="text-[12px] font-semibold tabular-nums text-[#1f5131]">+{formatMoney(task.rewardINR)}</span> : null}
                   </div>
+                  {confirming ? (
+                    <div className="ml-5 flex basis-full flex-wrap items-center gap-2 rounded-lg bg-[#fdf6f5] px-2.5 py-1.5 text-[12px] text-[#8e1f1a]">
+                      <span className="min-w-0 flex-1">{removing?.error ?? "Remove this client?"}</span>
+                      <button type="button" onClick={() => setRemoving(null)} disabled={removing?.busy} className="font-semibold text-[#616a64] hover:text-[#1a201c]">Keep</button>
+                      <button type="button" onClick={() => void remove(task.id)} disabled={removing?.busy} className="inline-flex items-center gap-1 rounded-md bg-[#b42318] px-2 py-1 font-semibold text-white hover:bg-[#9a1d14] disabled:opacity-60">
+                        {removing?.busy ? "Removing…" : "Remove"}
+                      </button>
+                    </div>
+                  ) : null}
                 </li>
               );
             })}
@@ -356,3 +475,23 @@ export default function ClientTasksCard({ applicationId, gig, ownEmail }: {
   );
 }
 
+/** What counts as a paid client, folded so the form stays short. */
+function Rules({ company }: { company: string }) {
+  return (
+    <details className="group min-w-0 text-[12px] [&_summary::-webkit-details-marker]:hidden">
+      <summary className="inline-flex cursor-pointer list-none items-center gap-1 font-semibold text-[#4b544e] hover:text-[#1a201c]">
+        What counts as a client?
+        <UiIcon.ChevronDown className="h-3.5 w-3.5 transition-transform group-open:rotate-180" />
+      </summary>
+      <ul className="mt-1.5 space-y-1 text-[12px] leading-5 text-[#616a64]">
+        {[
+          `A new ${company} customer who signed up with their own email and finished onboarding.`,
+          "Each client counts once, whoever sends it first.",
+          "Not paid: temporary inboxes, yourself, friends or other creators, and existing customers.",
+        ].map((rule) => (
+          <li key={rule} className="flex gap-1.5"><UiIcon.Check className="mt-1 h-3 w-3 shrink-0 text-[#2e7d4f]" />{rule}</li>
+        ))}
+      </ul>
+    </details>
+  );
+}

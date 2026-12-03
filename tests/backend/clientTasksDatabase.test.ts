@@ -34,6 +34,7 @@ before(async () => {
   await db.exec(`create or replace function public.app_is_admin(p_actor uuid) returns boolean language sql as $$ select p_actor='${admin}'::uuid $$;
     create or replace function public.notify_admin_live() returns trigger language plpgsql as $$ begin return null; end; $$;`);
   await db.exec(await readFile("supabase/migrations/202612030001_client_task_submissions.sql", "utf8"));
+  await db.exec(await readFile("supabase/migrations/202612030002_client_task_withdrawals.sql", "utf8"));
 });
 after(async () => { await db.close(); });
 beforeEach(async () => {
@@ -98,4 +99,16 @@ test("a rejection pays nothing, can be reconsidered, and a bad payout never cred
   await db.exec("update public.gigs set payout='Negotiable' where id='G1'");
   await fails(review(second.id, "Approved"), "invalid_inr_rate");
   assert.equal(await scalar("select status as value from public.gig_task_submissions where id=$1", [second.id]), "Pending");
+});
+
+test("the server can take back a client still in review, and that frees the email", async () => {
+  const { id } = await submit("a@shop.example");
+  await db.exec("set role service_role");
+  try {
+    const removed = await db.query("delete from public.gig_task_submissions where id=$1 and status='Pending' returning id", [id]);
+    assert.equal(removed.rows.length, 1);
+  } finally {
+    await db.exec("reset role");
+  }
+  await submit("a@shop.example");
 });

@@ -57,6 +57,39 @@ export const isDisposableEmail = (email: string) => {
 const FREE_PROVIDERS = new Set(["gmail.com", "googlemail.com", "yahoo.com", "yahoo.in", "yahoo.co.in", "outlook.com", "hotmail.com", "live.com", "icloud.com", "me.com", "aol.com", "proton.me", "protonmail.com", "rediffmail.com", "zoho.com", "gmx.com", "yandex.com", "mail.com"]);
 export const isFreeProvider = (email: string) => FREE_PROVIDERS.has(emailDomain(email));
 
+// Domains clients mistype most; "gmial.com" or "gmail.con" is almost always one of these.
+const COMMON_DOMAINS = ["gmail.com", "yahoo.com", "yahoo.co.in", "yahoo.in", "outlook.com", "hotmail.com", "icloud.com", "live.com", "rediffmail.com", "protonmail.com", "aol.com", "zoho.com"];
+
+/** Edit distance where swapping two neighbouring letters ("gmial") counts as one edit. */
+function editDistance(a: string, b: string) {
+  const d = Array.from({ length: a.length + 1 }, (_, i) => Array.from({ length: b.length + 1 }, (_, j) => (i === 0 ? j : j === 0 ? i : 0)));
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
+      if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) d[i][j] = Math.min(d[i][j], d[i - 2][j - 2] + 1);
+    }
+  }
+  return d[a.length][b.length];
+}
+
+// Real providers that sit one letter away from a common one ("mail.com" vs "gmail.com"): never "corrected".
+const REAL_LOOKALIKES = new Set(["mail.com", "gmx.com", "live.in", "outlook.in", "ymail.com", "email.com", "yahoo.co.uk", "hotmail.co.uk"]);
+
+/** "riya@gmial.com" → "riya@gmail.com": a likely typo in a well-known domain, or null when it looks right. */
+export function suggestEmailFix(email: string): string | null {
+  const at = email.lastIndexOf("@");
+  if (at < 1) return null;
+  const domain = email.slice(at + 1);
+  if (!domain || COMMON_DOMAINS.includes(domain) || FREE_PROVIDERS.has(domain) || REAL_LOOKALIKES.has(domain)) return null;
+  // A mistyped ending first: gmail.con, yahoo.cmo, outlook.om.
+  const fixedEnding = domain.replace(/\.(con|cmo|comm|cm|om|vom|xom|coom)$/, ".com");
+  const local = email.slice(0, at);
+  if (fixedEnding !== domain && COMMON_DOMAINS.includes(fixedEnding)) return `${local}@${fixedEnding}`;
+  const match = COMMON_DOMAINS.find((candidate) => editDistance(fixedEnding, candidate) === 1);
+  return match ? `${local}@${match}` : null;
+}
+
 /** Why a creator can't send this email, before it reaches the server. */
 export function clientEmailProblem(email: string, ownEmail?: string | null): string | null {
   if (!email) return "Enter the client's email.";
@@ -177,6 +210,7 @@ export const CLIENT_TASK_ERRORS: Record<string, { status: number; message: strin
   worker_inactive: { status: 403, message: "Your account is paused, so you can't send clients right now." },
   not_found: { status: 404, message: "Application not found." },
   forbidden: { status: 403, message: "Only the team can review clients." },
+  already_reviewed: { status: 409, message: "This client was already reviewed, so it can't be removed." },
   already_paid: { status: 409, message: "This client was approved and paid, so it can't be rejected." },
   invalid_inr_rate: { status: 409, message: "The gig's payout isn't a plain rupee amount, so it can't be credited. Fix the gig's payout first." },
 };

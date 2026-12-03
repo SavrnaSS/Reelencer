@@ -109,6 +109,18 @@ export async function submitClientTasks(actor: { userId: string; email?: string 
   return { results, ...(await listOwnClientTasks(actor, applicationId)) };
 }
 
+/** Creator: take back a client that hasn't been reviewed yet (a typo, the wrong client). Reviewed ones stay. */
+export async function withdrawClientTask(actor: { userId: string; aliases: string[] }, applicationId: string, taskId: string) {
+  const { sb, row } = await ownTaskApplication(actor, applicationId);
+  // One guarded statement: it only removes the creator's own client while it's still waiting for review.
+  const { data, error } = await sb.from("gig_task_submissions").delete()
+    .eq("id", taskId).eq("application_id", String(row.id)).eq("worker_id", actor.userId).eq("status", "Pending")
+    .select("id");
+  databaseError(error);
+  if (!data?.length) throw new ApiError(409, CLIENT_TASK_ERRORS.already_reviewed.message, "already_reviewed");
+  return listOwnClientTasks(actor, applicationId);
+}
+
 export type AdminClientTask = ClientTask & {
   applicationId: string; gigId: string; gigTitle: string; company: string; workerName: string; workerCode: string; creatorEmail?: string;
   signals: ClientTaskSignal[]; risk: "low" | "medium" | "high";
