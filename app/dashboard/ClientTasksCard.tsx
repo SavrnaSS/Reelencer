@@ -186,29 +186,60 @@ export default function ClientTasksCard({ applicationId, gig, ownEmail, groupLin
 
   return (
     <section id={CLIENT_TASKS_ANCHOR} tabIndex={-1} aria-labelledby={`${uid}-title`} className="@container scroll-mt-24 overflow-hidden rounded-2xl border border-[#dfe3de] bg-white shadow-[0_1px_2px_rgba(26,32,28,0.04)] outline-none">
-      <div className="flex items-start gap-3 p-4 @md:p-5">
-        <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#eef6f0] text-[#1f6b3d] ring-1 ring-[#d3e6d9]">
-          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" className="h-5 w-5" aria-hidden="true"><path d="M3.5 5h13v10h-13zM3.5 5.5 10 11l6.5-5.5" strokeLinejoin="round" /></svg>
-        </span>
-        <div className="min-w-0 flex-1">
-          <h3 id={`${uid}-title`} className="text-[15.5px] font-semibold tracking-[-0.01em] text-[#1a201c]">Your clients</h3>
-          <p className="mt-0.5 text-[12.5px] leading-5 text-[#616a64]">
-            {pay ? <>Earn <span className="font-semibold text-[#1f5131]">{pay}</span> for every client you sign up for {gig.company}.</> : <>Get paid for every client you sign up for {gig.company}.</>}{" "}
-            Send each one&apos;s email here and the team verifies it.
-          </p>
+      {/* What this is, what it pays, and how it works, in one glance. */}
+      <header className="border-b border-[#e6efe8] bg-[linear-gradient(180deg,#f3faf5,#ffffff)] px-4 pb-4 pt-4 @md:px-5 @md:pt-5">
+        <div className="flex flex-col gap-3 @lg:flex-row @lg:items-start @lg:justify-between">
+          <div className="min-w-0">
+            <p className="flex items-center gap-1.5 text-[11.5px] font-semibold uppercase tracking-[0.06em] text-[#2e7d4f]">
+              <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-3.5 w-3.5" aria-hidden="true"><path d="M3.5 5h13v10h-13zM3.5 5.5 10 11l6.5-5.5" strokeLinejoin="round" /></svg>
+              Your clients · {gig.company}
+            </p>
+            <h3 id={`${uid}-title`} className="mt-1.5 text-[18px] font-semibold leading-tight tracking-[-0.015em] text-[#1a201c] @md:text-[20px]">
+              {pay ? <>Earn <span className="text-[#1f6b3d]">{pay}</span> for every client you sign up</> : "Get paid for every client you sign up"}
+            </h3>
+            <p className="mt-1 max-w-[60ch] text-[13px] leading-5 text-[#616a64]">
+              Add each client&apos;s email below. Once the team checks their sign-up, {pay ?? "the payment"} goes to your wallet.
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-2 @lg:flex-col @lg:items-end">
+            {data && data.summary.earnedINR > 0 ? (
+              <span className="inline-flex items-baseline gap-1 rounded-[999px] bg-[#e3f1e7] px-3 py-1 text-[12px] font-semibold text-[#1f5131]">
+                <span className="text-[14px] tabular-nums">{formatMoney(data.summary.earnedINR)}</span> earned
+              </span>
+            ) : null}
+            <Button variant="primary" className="h-10 flex-1 @lg:h-9 @lg:flex-none" onClick={() => { setMode("one"); setResults(null); window.setTimeout(() => { emailRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }); emailRef.current?.focus({ preventScroll: true }); }, 0); }}>
+              + Add a client
+            </Button>
+          </div>
         </div>
-      </div>
+        {/* The three steps, always visible and short: a straight line on wide screens, a tight list on phones. */}
+        <ol className="mt-3.5 grid gap-1.5 @xl:grid-cols-3 @xl:gap-2">
+          {[
+            { title: "Find a client", body: "Use the guide in the WhatsApp group" },
+            { title: "They sign up", body: `With their own email on ${gig.company}` },
+            { title: "Send their email here", body: pay ? `${pay} after the team checks it` : "Paid after the team checks it" },
+          ].map((step, index) => (
+            <li key={step.title} className="flex items-center gap-2.5 rounded-lg bg-white/80 px-2.5 py-2 ring-1 ring-[#e3ece5]">
+              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[999px] bg-[#1f2b24] text-[11.5px] font-bold text-white">{index + 1}</span>
+              <span className="min-w-0 leading-tight">
+                <span className="block text-[12.5px] font-semibold text-[#1a201c]">{step.title}</span>
+                <span className="block truncate text-[11.5px] text-[#6b746e]">{step.body}</span>
+              </span>
+            </li>
+          ))}
+        </ol>
+      </header>
 
       {/* Where the how-to lives: the hiring team already shared it in the onboarding group. Compact once they've started. */}
-      <div className={cx("mx-4 rounded-xl border border-[#cfe5d6] bg-[#f3faf5] @md:mx-5", firstRun || !data ? "p-3 @md:p-3.5" : "px-3 py-2")}>
+      <div className={cx("mx-4 mt-4 rounded-xl border border-[#cfe5d6] bg-[#f3faf5] @md:mx-5", firstRun || !data ? "p-3 @md:p-3.5" : "px-3 py-2")}>
         <div className={cx("flex gap-3", firstRun || !data ? "flex-col @lg:flex-row @lg:items-center" : "items-center")}>
-          <div className="flex min-w-0 flex-1 items-start gap-2.5">
+          <div className={cx("flex min-w-0 flex-1 gap-2.5", firstRun || !data ? "items-start" : "items-center")}>
             <span className={cx("flex shrink-0 items-center justify-center rounded-[999px] bg-[#25d366] text-white", firstRun || !data ? "h-9 w-9" : "h-7 w-7")}>
               <WhatsAppGlyph className={firstRun || !data ? "h-5 w-5" : "h-4 w-4"} />
             </span>
             <div className="min-w-0">
-              <p className={cx("font-semibold text-[#173f27]", firstRun || !data ? "text-[13.5px]" : "text-[12.5px] leading-7")}>
-                {firstRun || !data ? "Your client guide is in the WhatsApp group" : "Client guide in the WhatsApp group"}
+              <p className={cx("font-semibold text-[#173f27]", firstRun || !data ? "text-[13.5px]" : "text-[12.5px] leading-5")}>
+                {firstRun || !data ? "Your client guide is in the WhatsApp group" : "WhatsApp client guide"}
               </p>
               {firstRun || !data ? (
                 <p className="mt-0.5 text-[12.5px] leading-5 text-[#3d5a47]">
@@ -231,24 +262,8 @@ export default function ClientTasksCard({ applicationId, gig, ownEmail, groupLin
         </div>
       </div>
 
-      {/* First visit: how it works. After that: what's been earned. */}
-      {firstRun ? (
-        <ol className="mx-4 mt-3 grid gap-2 @md:mx-5 @lg:grid-cols-3">
-          {[
-            { title: "Find a client", body: "Use the group's guide to find businesses and pitch them." },
-            { title: "They sign up", body: `With their own email, and finish onboarding with ${gig.company}.` },
-            { title: "Send their email here", body: pay ? `Once the team verifies it, ${pay} goes to your wallet.` : "Once the team verifies it, it's paid to your wallet." },
-          ].map((step, index) => (
-            <li key={step.title} className="flex gap-2.5 rounded-xl border border-[#ebedea] bg-[#fafbf9] p-3 @lg:flex-col @lg:gap-2">
-              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[999px] bg-[#1f2b24] text-[11.5px] font-bold text-white">{index + 1}</span>
-              <span className="min-w-0">
-                <span className="block text-[13px] font-semibold text-[#1a201c]">{step.title}</span>
-                <span className="mt-0.5 block text-[12px] leading-5 text-[#616a64]">{step.body}</span>
-              </span>
-            </li>
-          ))}
-        </ol>
-      ) : (
+      {/* Once clients are sent: what's been earned, waiting and turned down. */}
+      {firstRun ? null : (
         <dl className="mx-4 mt-3 grid grid-cols-3 overflow-hidden rounded-xl border border-[#ebedea] bg-[#fafbf9] @md:mx-5">
           {[
             { label: "Earned", value: data ? formatMoney(data.summary.earnedINR) : null, sub: data ? `${data.summary.approved} approved` : "", tone: "text-[#1f5131]", filter: "Approved" as const },
