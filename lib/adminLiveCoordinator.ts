@@ -17,7 +17,8 @@ export type AdminLiveKind =
   | "brand_applications"
   | "brand_campaigns"
   | "campaign_payments"
-  | "brand_accounts";
+  | "brand_accounts"
+  | "gig_task_submissions";
 export type AdminLiveState = "connecting" | "live" | "offline";
 
 type Change = Set<AdminLiveKind> | null;

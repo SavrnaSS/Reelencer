@@ -18,6 +18,8 @@ import GigBriefAssets from "./GigBriefAssets";
 import DashboardJobsView, { type JobPosting } from "./DashboardJobsView";
 import AccountSetupPanel from "./AccountSetupPanel";
 import WhatsAppGroupInvite from "./WhatsAppGroupInvite";
+import ClientTasksCard, { CLIENT_TASKS_ANCHOR } from "./ClientTasksCard";
+import { isClientTaskGig } from "@/lib/clientTasks";
 import AccountSetupCountdown from "./AccountSetupCountdown";
 import GigSampleReel from "./GigSampleReel";
 import SocialAccountsView from "./SocialAccountsView";
@@ -6121,6 +6123,16 @@ export default function DashboardPage() {
                                               action: posting.approved || posting.paid || posting.inPayout ? { label: `Open ${strings.nav.wallet}`, onClick: () => navigateFromView("wallet") } : undefined,
                                             },
                                           ]
+                                        : isClientTaskGig(selectedGig)
+                                        ? [
+                                            {
+                                              title: "Send each client you sign up",
+                                              body: "Add their email under Your clients below. The team verifies every sign-up.",
+                                              done: false,
+                                              action: { label: "Send clients", onClick: () => { const el = document.getElementById(CLIENT_TASKS_ANCHOR); el?.scrollIntoView({ behavior: "smooth", block: "start" }); el?.focus({ preventScroll: true }); } },
+                                            },
+                                            { title: "Get paid per verified client", body: `${selectedGig.payout} per approved client goes to your wallet.`, done: false, action: { label: `Open ${strings.nav.wallet}`, onClick: () => navigateFromView("wallet") } },
+                                          ]
                                         : [
                                             {
                                               title: "Receive your assignment",
@@ -6290,10 +6302,11 @@ export default function DashboardPage() {
                                             ) : (
                                               <UiButton variant="primary" size="sm" className="w-full min-[420px]:w-auto" onClick={() => {
                                                 if (isContentPostingGig(selectedGig)) navigateFromView("accounts");
+                                                else if (isClientTaskGig(selectedGig)) document.getElementById(CLIENT_TASKS_ANCHOR)?.scrollIntoView({ behavior: "smooth", block: "start" });
                                                 else if (isEmailCreatorGig(selectedGig)) document.getElementById("gig-work")?.scrollIntoView({ behavior: "smooth", block: "start" });
                                                 else navigateFromView("jobs");
                                               }}>
-                                                {isContentPostingGig(selectedGig) ? "View reels & earnings" : isEmailCreatorGig(selectedGig) ? "Continue assignment" : "View in Jobs"}<UiIcon.ChevronRight className="h-3.5 w-3.5" />
+                                                {isContentPostingGig(selectedGig) ? "View reels & earnings" : isClientTaskGig(selectedGig) ? "Send clients" : isEmailCreatorGig(selectedGig) ? "Continue assignment" : "View in Jobs"}<UiIcon.ChevronRight className="h-3.5 w-3.5" />
                                               </UiButton>
                                             )}
                                           </div>
@@ -6302,6 +6315,15 @@ export default function DashboardPage() {
                                     );
                                   })()
                                 : null}
+
+                              {selectedGigReviewStatus === "Accepted" && selectedGigApplication && isClientTaskGig(selectedGig) ? (
+                                <ClientTasksCard
+                                  key={selectedGigApplication.id}
+                                  applicationId={String(selectedGigApplication.id)}
+                                  gig={{ title: selectedGig.title, company: selectedGig.company }}
+                                  ownEmail={profileEmail}
+                                />
+                              ) : null}
 
                               {!isDirectApplicationFlow && selectedGigApplication?.proposal && (selectedGigApplication.proposal.pitch || selectedGigApplication.proposal.timeline) ? (
                                 <details

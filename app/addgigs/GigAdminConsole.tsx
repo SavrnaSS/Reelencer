@@ -23,6 +23,7 @@ import {
 } from "@/lib/adminApplicationQueue";
 import LinkedAccountsPanel from "./LinkedAccountsPanel";
 import AccountRequestsPanel from "./AccountRequestsPanel";
+import ClientTasksPanel from "./ClientTasksPanel";
 import GigPicker from "./GigPicker";
 import KycReviewPanel, { type KycRow } from "./KycReviewPanel";
 import CredentialSubmissionsPanel, { type Assignment } from "./CredentialSubmissionsPanel";
@@ -535,14 +536,16 @@ function GigAdminConsole({
   const [spotlightCollapsed, setSpotlightCollapsed] = useState(false);
   // The sidebar only needs counts; account data loads inside its own panel.
   const [linkedSummary, setLinkedSummary] = useState<{ due: number; reelsToReview: number; accountRequests: number; relinksToReview: number } | null>(null);
+  const [clientTasksPending, setClientTasksPending] = useState<number | null>(null);
   const tabCounts = useMemo<Partial<Record<GigAdminView, number>>>(() => ({
     ...(linkedSummary ? { "linked-accounts": linkedSummary.due + linkedSummary.reelsToReview, "account-requests": linkedSummary.accountRequests + linkedSummary.relinksToReview } : {}),
+    ...(clientTasksPending !== null ? { "client-tasks": clientTasksPending } : {}),
     ...(loadedResources.gigs ? { "gig-listings": gigs.length } : {}),
     // A replacement account waiting on the team is a review like any new submission.
     ...(loadedResources.applications ? { applications: apps.filter(app => app.status === "Applied" || app.status === "Pending" || (isReplacementReview(app) && app.proposal?.accountSetup?.status === "Submitted")).length } : {}),
     ...(loadedResources.kyc ? { "kyc-review": kycRows.filter(row => String(row.status ?? "").toLowerCase() === "pending").length } : {}),
     ...(loadedResources.assignments ? { "credential-submissions": assignments.filter(assignment => assignment.status === "Submitted").length } : {}),
-  }), [apps, assignments, gigs.length, kycRows, linkedSummary, loadedResources]);
+  }), [apps, assignments, clientTasksPending, gigs.length, kycRows, linkedSummary, loadedResources]);
   useEffect(() => { onCountsChange?.(tabCounts); }, [onCountsChange, tabCounts]);
   const [gigQuery, setGigQuery] = useState("");
   const [gigStatusFilter, setGigStatusFilter] = useState<"All" | GigStatus>("All");
@@ -817,13 +820,24 @@ function GigAdminConsole({
     } catch { /* Keep the previous badge count on transient errors. */ }
   }, { afterCurrent }), [reads]);
 
+  const loadClientTaskSummary = useCallback(async ({ afterCurrent = false } = {}) => reads.run("client-tasks", async signal => {
+    if (!readable.current) return;
+    try {
+      const res = await fetch("/api/admin/gig-tasks?scope=summary", { signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]) });
+      if (!res.ok) return;
+      const payload = await res.json();
+      if (!signal.aborted && Number.isFinite(Number(payload?.pending))) setClientTasksPending(Math.max(0, Number(payload.pending)));
+    } catch { /* Keep the previous badge count on transient errors. */ }
+  }, { afterCurrent }), [reads]);
+
   const refreshData = useCallback((afterCurrent = false) => Promise.allSettled([
     loadGigs({ afterCurrent }),
     loadApps({ afterCurrent }),
     loadAssignments({ afterCurrent }),
     fetchKyc({ preserveFeedback: loadedResources.kyc, afterCurrent }),
     loadLinkedSummary({ afterCurrent }),
-  ]), [fetchKyc, loadApps, loadAssignments, loadGigs, loadLinkedSummary, loadedResources.kyc]);
+    loadClientTaskSummary({ afterCurrent }),
+  ]), [fetchKyc, loadApps, loadAssignments, loadClientTaskSummary, loadGigs, loadLinkedSummary, loadedResources.kyc]);
   const refreshDataRef = useRef(refreshData);
   useEffect(() => { refreshDataRef.current = refreshData; }, [refreshData]);
 
@@ -860,6 +874,7 @@ function GigAdminConsole({
     if (!kinds || kinds.has("gig_assignments") || kinds.has("gig_account_credentials")) void loadAssignments({ afterCurrent: true });
     // Replacement accounts live on applications, so their badge follows application changes too.
     if (!kinds || kinds.has("social_account_requests") || kinds.has("gig_applications")) void loadLinkedSummary({ afterCurrent: true });
+    if (!kinds || kinds.has("gig_task_submissions")) void loadClientTaskSummary({ afterCurrent: true });
     window.dispatchEvent(new CustomEvent<AdminLiveKind[] | null>("admin-live", { detail: kinds ? [...kinds] : null }));
   };
 
@@ -3656,6 +3671,8 @@ function GigAdminConsole({
         {view === "linked-accounts" && adminId && <LinkedAccountsPanel key={adminId} adminId={adminId} isDesktop={isDesktop} />}
 
         {view === "account-requests" && adminId && <AccountRequestsPanel key={adminId} adminId={adminId} />}
+
+        {view === "client-tasks" && adminId && <ClientTasksPanel key={adminId} onPendingChange={setClientTasksPending} />}
 
         {view === "credential-submissions" && (
           <CredentialSubmissionsPanel

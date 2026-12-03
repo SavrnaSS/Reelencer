@@ -1,0 +1,358 @@
+"use client";
+
+import { apiFetch as fetch } from "@/lib/api/client";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  CLIENT_TASK_LIMITS, clientEmailProblem, normalizeClientEmail, parseClientEmails,
+  type ClientTask, type ClientTaskStatus, type ClientTaskSummary,
+} from "@/lib/clientTasks";
+import { Button, Icon as UiIcon, Skeleton, cx, formatMoney, formatRelative as relativeTime } from "./dashboardUi";
+
+// The creator's side of client tasks: after approval on a Project gig paid per task, send each client you signed up
+// (their email, optional proof), watch each one get verified, and see what's been earned.
+
+export const CLIENT_TASKS_ANCHOR = "client-tasks";
+
+type Data = {
+  approved: boolean; rateINR: number | null; tasks: ClientTask[]; summary: ClientTaskSummary;
+  limits: typeof CLIENT_TASK_LIMITS & { remainingToday: number };
+};
+type Result = { email: string; ok: boolean; error?: string; code?: string };
+/** Failures worth trying again later; a duplicate or a refused email never goes through, so it leaves the box. */
+const RETRYABLE = new Set(["daily_limit", "not_approved", "worker_inactive", "request_failed"]);
+type Filter = "all" | ClientTaskStatus;
+
+const fieldClass =
+  "h-11 w-full min-w-0 rounded-lg border bg-white px-3 text-[16px] text-[#1a201c] shadow-[0_1px_2px_rgba(26,32,28,0.04)] outline-none transition placeholder:text-[#9aa29c] focus:ring-2 sm:text-[14px]";
+const fieldTone = (error?: string | null) => (error ? "border-[#e7a19a] focus:border-[#d03b3b] focus:ring-[#d03b3b]/15" : "border-[#d9ddd8] focus:border-[#7fa58c] focus:ring-[#2e7d4f]/20");
+const STATUS: Record<ClientTaskStatus, { label: string; chip: string; dot: string }> = {
+  Pending: { label: "In review", chip: "bg-[#fff6e5] text-[#8a5a12]", dot: "bg-[#d39b2a]" },
+  Approved: { label: "Approved", chip: "bg-[#ebf5ee] text-[#1f6b3d]", dot: "bg-[#2e7d4f]" },
+  Rejected: { label: "Not accepted", chip: "bg-[#fdecea] text-[#b42318]", dot: "bg-[#d04437]" },
+};
+const PAGE = 8;
+/** "Just now" reads oddly mid-sentence ("Sent Just now"). */
+const formatRelative = (value?: string) => {
+  const text = relativeTime(value);
+  return text === "Just now" ? "just now" : text;
+};
+
+export default function ClientTasksCard({ applicationId, gig, ownEmail }: {
+  applicationId: string;
+  gig: { title: string; company: string };
+  ownEmail?: string | null;
+}) {
+  const uid = useId();
+  const [data, setData] = useState<Data | null>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [mode, setMode] = useState<"one" | "many">("one");
+  const [email, setEmail] = useState("");
+  const [name, setName] = useState("");
+  const [proof, setProof] = useState("");
+  const [note, setNote] = useState("");
+  const [details, setDetails] = useState(false);
+  const [paste, setPaste] = useState("");
+  const [touched, setTouched] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [sendError, setSendError] = useState<string | null>(null);
+  const [results, setResults] = useState<Result[] | null>(null);
+  const [filter, setFilter] = useState<Filter>("all");
+  const [query, setQuery] = useState("");
+  const [shown, setShown] = useState(PAGE);
+  const emailRef = useRef<HTMLInputElement>(null);
+
+  const load = useCallback(async () => {
+    try {
+      const res = await fetch(`/api/gig-tasks?applicationId=${encodeURIComponent(applicationId)}`, { cache: "no-store" });
+      const payload = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(payload?.error || "Couldn't load your clients.");
+      setData(payload as Data);
+      setLoadError(null);
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : "Couldn't load your clients.");
+    }
+  }, [applicationId]);
+  useEffect(() => { void load(); }, [load]);
+  // Reviews land while the page is open: read again when the creator comes back to the tab.
+  useEffect(() => {
+    const onVisible = () => { if (document.visibilityState === "visible") void load(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, [load]);
+
+  const sent = useMemo(() => new Set((data?.tasks ?? []).map((t) => t.clientEmail)), [data]);
+  const remaining = data?.limits.remainingToday ?? CLIENT_TASK_LIMITS.perDay;
+  const rate = data?.rateINR ?? null;
+
+  // One client: live checks as they type, shown once they've left the field or tried to send.
+  const normalized = normalizeClientEmail(email);
+  const emailProblem = !normalized ? (touched ? "Enter the client's email." : null)
+    : sent.has(normalized) ? "You've already sent this client."
+    : clientEmailProblem(normalized, ownEmail);
+  const showEmailProblem = touched || (normalized.includes("@") && normalized.length > 5 && !!emailProblem && !/valid email/.test(emailProblem));
+  const proofProblem = proof.trim() && !/^https:\/\/\S+$/i.test(proof.trim()) ? "Paste a link that starts with https://" : null;
+
+  // Paste a list: every email found, split into new, already sent, and rejected before sending.
+  const parsed = useMemo(() => parseClientEmails(paste), [paste]);
+  const fresh = parsed.emails.filter((e) => !sent.has(e) && !clientEmailProblem(e, ownEmail));
+  const already = parsed.emails.filter((e) => sent.has(e));
+  const blocked = parsed.emails.filter((e) => !sent.has(e) && clientEmailProblem(e, ownEmail));
+  const batch = fresh.slice(0, Math.min(CLIENT_TASK_LIMITS.batch, remaining));
+
+  const send = async (entries: Array<{ email: string; name?: string; proofUrl?: string; note?: string }>) => {
+    setSending(true);
+    setSendError(null);
+    setResults(null);
+    try {
+      const res = await fetch("/api/gig-tasks", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ applicationId, entries }),
+      });
+      const payload = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(payload?.error || "Couldn't send. Please try again.");
+      const { results: outcome, ...next } = payload as Data & { results: Result[] };
+      setData(next);
+      setResults(outcome);
+      setFilter("all");
+      setShown(PAGE);
+      return outcome;
+    } catch (error) {
+      setSendError(error instanceof Error ? error.message : "Couldn't send. Please try again.");
+      return null;
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const sendOne = async () => {
+    setTouched(true);
+    if (emailProblem || proofProblem || !normalized) { emailRef.current?.focus(); return; }
+    const outcome = await send([{ email: normalized, name: name.trim() || undefined, proofUrl: proof.trim() || undefined, note: note.trim() || undefined }]);
+    if (outcome?.[0]?.ok) {
+      setEmail(""); setName(""); setProof(""); setNote(""); setTouched(false);
+      emailRef.current?.focus();
+    }
+  };
+  const sendMany = async () => {
+    if (!batch.length) return;
+    const outcome = await send(batch.map((e) => ({ email: e })));
+    // Keep only what still needs attention in the box.
+    if (outcome) {
+      const failed = new Set(outcome.filter((r) => !r.ok && RETRYABLE.has(r.code ?? "request_failed")).map((r) => r.email));
+      const left = [...fresh.slice(batch.length), ...batch.filter((e) => failed.has(e))];
+      setPaste(left.join("\n"));
+    }
+  };
+
+  const tasks = data?.tasks ?? [];
+  const needle = query.trim().toLowerCase();
+  const visible = tasks.filter((t) => (filter === "all" || t.status === filter) && (!needle || t.clientEmail.includes(needle) || (t.clientName ?? "").toLowerCase().includes(needle)));
+  const counts: Record<Filter, number> = { all: tasks.length, Pending: data?.summary.pending ?? 0, Approved: data?.summary.approved ?? 0, Rejected: data?.summary.rejected ?? 0 };
+  const okCount = results?.filter((r) => r.ok).length ?? 0;
+  const failed = results?.filter((r) => !r.ok) ?? [];
+
+  return (
+    <section id={CLIENT_TASKS_ANCHOR} tabIndex={-1} aria-labelledby={`${uid}-title`} className="@container scroll-mt-24 overflow-hidden rounded-2xl border border-[#dfe3de] bg-white shadow-[0_1px_2px_rgba(26,32,28,0.04)] outline-none">
+      <div className="flex items-start gap-3 p-4 @md:p-5">
+        <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-[#eef6f0] text-[#1f6b3d] ring-1 ring-[#d3e6d9]">
+          <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.7" className="h-5 w-5" aria-hidden="true"><path d="M3.5 5h13v10h-13zM3.5 5.5 10 11l6.5-5.5" strokeLinejoin="round" /></svg>
+        </span>
+        <div className="min-w-0 flex-1">
+          <h3 id={`${uid}-title`} className="text-[15.5px] font-semibold tracking-[-0.01em] text-[#1a201c]">Your clients</h3>
+          <p className="mt-0.5 text-[12.5px] leading-5 text-[#616a64]">
+            Send the email of each client you sign up for {gig.company}. The team verifies every sign-up
+            {rate ? <> and adds <span className="font-semibold text-[#1f5131]">{formatMoney(rate)}</span> to your wallet for each one</> : " before it's paid"}.
+          </p>
+        </div>
+      </div>
+
+      {/* Earnings at a glance. */}
+      <dl className="mx-4 grid grid-cols-3 overflow-hidden rounded-xl border border-[#ebedea] bg-[#fafbf9] @md:mx-5">
+        {[
+          { label: "Earned", value: data ? formatMoney(data.summary.earnedINR) : null, sub: data ? `${data.summary.approved} approved` : "", tone: "text-[#1f5131]" },
+          { label: "In review", value: data ? formatMoney(data.summary.pendingINR) : null, sub: data ? `${data.summary.pending} client${data.summary.pending === 1 ? "" : "s"}` : "", tone: "text-[#8a5a12]" },
+          { label: "Not accepted", value: data ? String(data.summary.rejected) : null, sub: "not paid", tone: "text-[#1a201c]" },
+        ].map((stat, index) => (
+          <div key={stat.label} className={cx("min-w-0 px-3 py-2.5 @md:px-4 @md:py-3", index > 0 && "border-l border-[#ebedea]")}>
+            <dt className="truncate text-[11.5px] text-[#616a64]">{stat.label}</dt>
+            <dd className={cx("mt-0.5 truncate text-[16px] font-semibold tabular-nums @md:text-[18px]", stat.tone)}>{stat.value ?? <Skeleton className="h-5 w-14" />}</dd>
+            <dd className="truncate text-[11px] text-[#8a928c]">{stat.sub}</dd>
+          </div>
+        ))}
+      </dl>
+
+      {/* Send clients. */}
+      <div className="m-4 rounded-xl border border-[#ebedea] p-3 @md:m-5 @md:p-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div role="tablist" aria-label="How to send" className="flex rounded-lg bg-[#f3f4f1] p-0.5">
+            {([["one", "One client"], ["many", "Paste a list"]] as const).map(([id, label]) => (
+              <button key={id} type="button" role="tab" aria-selected={mode === id} onClick={() => { setMode(id); setResults(null); setSendError(null); }}
+                className={cx("h-8 rounded-md px-3 text-[12.5px] font-semibold transition", mode === id ? "bg-white text-[#1a201c] shadow-[0_1px_2px_rgba(26,32,28,0.1)]" : "text-[#616a64] hover:text-[#1a201c]")}>
+                {label}
+              </button>
+            ))}
+          </div>
+          <span className={cx("text-[11.5px] tabular-nums", remaining <= 5 ? "font-semibold text-[#9a5b00]" : "text-[#7a827c]")}>
+            {data ? `${remaining} of ${CLIENT_TASK_LIMITS.perDay} left today` : ""}
+          </span>
+        </div>
+
+        {mode === "one" ? (
+          <form noValidate className="mt-3 space-y-3" onSubmit={(event) => { event.preventDefault(); void sendOne(); }}>
+            <div>
+              <label htmlFor={`${uid}-email`} className="text-[12.5px] font-semibold text-[#1a201c]">Client&apos;s email</label>
+              <input
+                ref={emailRef} id={`${uid}-email`} type="email" inputMode="email" autoComplete="off" autoCapitalize="none" spellCheck={false}
+                value={email} onChange={(e) => { setEmail(e.target.value); setResults(null); }} onBlur={() => email && setTouched(true)}
+                placeholder="client@business.com" aria-invalid={!!(showEmailProblem && emailProblem)} aria-describedby={`${uid}-email-hint`}
+                className={cx(fieldClass, "mt-1.5", fieldTone(showEmailProblem ? emailProblem : null))}
+              />
+              <p id={`${uid}-email-hint`} className={cx("mt-1 text-[12px] leading-5", showEmailProblem && emailProblem ? "text-[#b42318]" : "text-[#7a827c]")}>
+                {showEmailProblem && emailProblem ? emailProblem : normalized && !emailProblem ? <span className="inline-flex items-center gap-1 text-[#1f6b3d]"><UiIcon.Check className="h-3 w-3" />Looks good</span> : "The email the client signed up with."}
+              </p>
+            </div>
+
+            {details ? (
+              <div className="grid gap-3 @lg:grid-cols-2">
+                <div>
+                  <label htmlFor={`${uid}-name`} className="text-[12.5px] font-semibold text-[#1a201c]">Client or business name <span className="font-normal text-[#8a928c]">(optional)</span></label>
+                  <input id={`${uid}-name`} value={name} maxLength={CLIENT_TASK_LIMITS.name} onChange={(e) => setName(e.target.value)} placeholder="Riya's Store" className={cx(fieldClass, "mt-1.5", fieldTone())} />
+                </div>
+                <div>
+                  <label htmlFor={`${uid}-proof`} className="text-[12.5px] font-semibold text-[#1a201c]">Proof link <span className="font-normal text-[#8a928c]">(optional)</span></label>
+                  <input id={`${uid}-proof`} type="url" inputMode="url" value={proof} maxLength={CLIENT_TASK_LIMITS.proof} onChange={(e) => setProof(e.target.value)} placeholder="https://drive.google.com/…" aria-invalid={!!proofProblem} className={cx(fieldClass, "mt-1.5", fieldTone(proofProblem))} />
+                  <p className={cx("mt-1 text-[12px]", proofProblem ? "text-[#b42318]" : "text-[#7a827c]")}>{proofProblem ?? "A screenshot of the sign-up speeds up approval."}</p>
+                </div>
+                <div className="@lg:col-span-2">
+                  <label htmlFor={`${uid}-note`} className="text-[12.5px] font-semibold text-[#1a201c]">Note for the team <span className="font-normal text-[#8a928c]">(optional)</span></label>
+                  <textarea id={`${uid}-note`} value={note} maxLength={CLIENT_TASK_LIMITS.note} onChange={(e) => setNote(e.target.value)} rows={2} placeholder="Where you found them, when they signed up…" className={cx(fieldClass, "mt-1.5 h-auto min-h-[64px] resize-y py-2", fieldTone())} />
+                </div>
+              </div>
+            ) : (
+              <button type="button" onClick={() => setDetails(true)} className="text-[12.5px] font-semibold text-[#2b5d4a] underline-offset-2 hover:underline">
+                + Add name, proof or a note
+              </button>
+            )}
+
+            <div className="flex flex-col-reverse gap-2 @md:flex-row @md:items-center @md:justify-between">
+              <p className="text-[11.5px] leading-5 text-[#7a827c]">Each client can be sent once. Fake, temporary and self-referred emails aren&apos;t paid.</p>
+              <Button type="submit" variant="primary" disabled={sending || !data || remaining <= 0} className="w-full @md:w-auto">
+                {sending ? <span className="h-3.5 w-3.5 animate-spin rounded-[999px] border-2 border-white/40 border-t-white" /> : null}
+                {remaining <= 0 ? "Daily limit reached" : "Send for review"}
+              </Button>
+            </div>
+          </form>
+        ) : (
+          <div className="mt-3 space-y-3">
+            <div>
+              <label htmlFor={`${uid}-paste`} className="text-[12.5px] font-semibold text-[#1a201c]">Client emails</label>
+              <textarea
+                id={`${uid}-paste`} value={paste} onChange={(e) => { setPaste(e.target.value); setResults(null); }} rows={5} spellCheck={false}
+                placeholder={"One per line, or paste a column from a sheet\nriya@store.com\narjun@shop.in"}
+                className={cx(fieldClass, "mt-1.5 h-auto min-h-[120px] resize-y py-2 font-mono text-[14px] sm:text-[13px]", fieldTone())}
+              />
+            </div>
+            {paste.trim() ? (
+              <div className="flex flex-wrap gap-1.5 text-[11.5px] font-semibold" aria-live="polite">
+                <span className="rounded-[999px] bg-[#ebf5ee] px-2 py-0.5 text-[#1f6b3d]">{fresh.length} new</span>
+                {already.length ? <span className="rounded-[999px] bg-[#f1f3f0] px-2 py-0.5 text-[#4b544e]">{already.length} already sent</span> : null}
+                {blocked.length ? <span title={blocked.join(", ")} className="rounded-[999px] bg-[#fdecea] px-2 py-0.5 text-[#b42318]">{blocked.length} not allowed</span> : null}
+                {parsed.invalid.length ? <span title={parsed.invalid.join(", ")} className="rounded-[999px] bg-[#fdecea] px-2 py-0.5 text-[#b42318]">{parsed.invalid.length} not an email</span> : null}
+                {fresh.length > batch.length ? <span className="rounded-[999px] bg-[#fff6e5] px-2 py-0.5 text-[#8a5a12]">{batch.length} go now, the rest after</span> : null}
+              </div>
+            ) : null}
+            <div className="flex flex-col-reverse gap-2 @md:flex-row @md:items-center @md:justify-between">
+              <p className="text-[11.5px] leading-5 text-[#7a827c]">Up to {CLIENT_TASK_LIMITS.batch} at a time. Add proof for a client from &ldquo;One client&rdquo;.</p>
+              <Button variant="primary" disabled={sending || !batch.length} onClick={() => void sendMany()} className="w-full @md:w-auto">
+                {sending ? <span className="h-3.5 w-3.5 animate-spin rounded-[999px] border-2 border-white/40 border-t-white" /> : null}
+                {batch.length ? `Send ${batch.length} for review` : "Send for review"}
+              </Button>
+            </div>
+          </div>
+        )}
+
+        {sendError ? <p role="alert" className="mt-3 rounded-lg bg-[#fdf2f1] px-3 py-2 text-[12.5px] text-[#8e1f1a]">{sendError}</p> : null}
+        {results ? (
+          <div role="status" className={cx("mt-3 rounded-lg px-3 py-2.5 text-[12.5px]", failed.length ? "bg-[#fff8e8] text-[#6b4a05]" : "bg-[#f1f8f3] text-[#1d5c36]")}>
+            <p className="flex items-center gap-1.5 font-semibold">
+              {okCount ? <UiIcon.Check className="h-3.5 w-3.5" /> : null}
+              {okCount ? `${okCount} sent for review.` : "Nothing was sent."}{failed.length ? ` ${failed.length} couldn't be sent:` : " You'll see each one here once it's verified."}
+            </p>
+            {failed.length ? (
+              <ul className="mt-1 space-y-0.5">
+                {failed.slice(0, 6).map((r) => <li key={r.email} className="[overflow-wrap:anywhere]"><span className="font-medium">{r.email}</span>: {r.error}</li>)}
+                {failed.length > 6 ? <li>and {failed.length - 6} more.</li> : null}
+              </ul>
+            ) : null}
+          </div>
+        ) : null}
+      </div>
+
+      {/* What was sent, and what happened to it. */}
+      <div className="border-t border-[#ebedea] px-4 pb-4 pt-3 @md:px-5 @md:pb-5">
+        <div className="flex flex-col gap-2 @lg:flex-row @lg:items-center @lg:justify-between">
+          <div role="tablist" aria-label="Filter clients" className="dashboard-chip-scroller -mx-1 flex gap-1 overflow-x-auto px-1">
+            {([["all", "All"], ["Pending", "In review"], ["Approved", "Approved"], ["Rejected", "Not accepted"]] as const).map(([id, label]) => (
+              <button key={id} type="button" role="tab" aria-selected={filter === id} onClick={() => { setFilter(id); setShown(PAGE); }}
+                className={cx("inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[12.5px] font-semibold transition", filter === id ? "bg-[#1f2b24] text-white" : "text-[#4b544e] hover:bg-[#f1f3f0]")}>
+                {label}<span className={cx("rounded-[999px] px-1.5 text-[10.5px] tabular-nums", filter === id ? "bg-white/20" : "bg-[#eef0ed]")}>{counts[id]}</span>
+              </button>
+            ))}
+          </div>
+          {tasks.length > PAGE ? (
+            <label className="relative block @lg:w-[220px]">
+              <span className="sr-only">Search your clients</span>
+              <UiIcon.Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#8a928c]" />
+              <input type="search" value={query} onChange={(e) => { setQuery(e.target.value); setShown(PAGE); }} placeholder="Search emails" className="h-8 w-full rounded-lg border border-[#e3e5e1] bg-[#fafbf9] pl-8 pr-2 text-[16px] outline-none focus:border-[#7fa58c] sm:text-[12.5px]" />
+            </label>
+          ) : null}
+        </div>
+
+        {!data ? (
+          loadError ? (
+            <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg bg-[#fdf2f1] px-3 py-2.5 text-[12.5px] text-[#8e1f1a]">
+              {loadError}<Button size="sm" onClick={() => void load()}>Try again</Button>
+            </div>
+          ) : (
+            <div className="mt-3 space-y-2">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-12 w-full" />)}</div>
+          )
+        ) : visible.length === 0 ? (
+          <p className="mt-3 rounded-lg border border-dashed border-[#dfe2de] px-3.5 py-4 text-center text-[12.5px] text-[#7a827c]">
+            {tasks.length === 0 ? "No clients sent yet. Your first one shows up here right away." : "Nothing here with this filter."}
+          </p>
+        ) : (
+          <ul className="mt-3 divide-y divide-[#f0f1ee] overflow-hidden rounded-xl border border-[#ebedea]">
+            {visible.slice(0, shown).map((task) => {
+              const status = STATUS[task.status];
+              return (
+                <li key={task.id} className="flex items-start gap-3 px-3 py-2.5 @md:px-3.5">
+                  <span className={cx("mt-1.5 h-2 w-2 shrink-0 rounded-[999px]", status.dot)} aria-hidden="true" />
+                  <div className="min-w-0 flex-1">
+                    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
+                      <span className="min-w-0 truncate text-[13px] font-semibold text-[#1a201c]">{task.clientEmail}</span>
+                      {task.clientName ? <span className="truncate text-[12px] text-[#7a827c]">{task.clientName}</span> : null}
+                    </div>
+                    {task.status === "Rejected" && task.reason ? <p className="mt-0.5 text-[12px] leading-5 text-[#8e1f1a] [overflow-wrap:anywhere]">{task.reason}</p> : null}
+                    <p className="mt-0.5 text-[11.5px] text-[#8a928c]">
+                      Sent {formatRelative(task.submittedAt)}{task.reviewedAt ? ` · reviewed ${formatRelative(task.reviewedAt)}` : ""}
+                    </p>
+                  </div>
+                  <div className="flex shrink-0 flex-col items-end gap-1">
+                    <span className={cx("rounded-[999px] px-2 py-0.5 text-[11px] font-semibold", status.chip)}>{status.label}</span>
+                    {task.status === "Approved" && task.rewardINR ? <span className="text-[12px] font-semibold tabular-nums text-[#1f5131]">+{formatMoney(task.rewardINR)}</span> : null}
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        {data && visible.length > shown ? (
+          <button type="button" onClick={() => setShown((n) => n + 20)} className="mt-2 w-full rounded-lg py-2 text-[12.5px] font-semibold text-[#2b5d4a] hover:bg-[#f3f7f4]">
+            Show {Math.min(20, visible.length - shown)} more of {visible.length - shown}
+          </button>
+        ) : null}
+      </div>
+    </section>
+  );
+}
+

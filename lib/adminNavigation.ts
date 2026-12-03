@@ -6,7 +6,8 @@ export type GigAdminView =
   | "kyc-review"
   | "credential-submissions"
   | "linked-accounts"
-  | "account-requests";
+  | "account-requests"
+  | "client-tasks";
 
 export type AdminSection =
   | "Overview"
@@ -38,6 +39,7 @@ export const ADMIN_NAV_GROUPS: Array<{ label: string; items: AdminNavItem[] }> =
       { id: "credential-submissions", label: "Credential submissions", icon: "lock", attention: "submitted for review" },
       { id: "linked-accounts", label: "Linked accounts", icon: "link", attention: "need a check-in or reel review" },
       { id: "account-requests", label: "Account requests", icon: "userPlus", attention: "new accounts to review" },
+      { id: "client-tasks", label: "Client tasks", icon: "mail", attention: "clients to verify" },
       { id: "Brand Campaigns", label: "Brand Studio", icon: "briefcase", attention: "waiting for review" },
     ],
   },
@@ -71,6 +73,7 @@ const SECTION_SLUGS: Record<AdminSection, string> = {
   "credential-submissions": "credential-submissions",
   "linked-accounts": "linked-accounts",
   "account-requests": "account-requests",
+  "client-tasks": "client-tasks",
 };
 
 const SECTIONS_BY_SLUG = new Map<string, AdminSection>(
@@ -81,7 +84,7 @@ const SECTIONS_BY_SLUG = new Map<string, AdminSection>(
 );
 
 const GIG_SECTIONS = new Set<AdminSection>([
-  "create-new-gig", "gig-listings", "applications", "kyc-review", "credential-submissions", "linked-accounts", "account-requests",
+  "create-new-gig", "gig-listings", "applications", "kyc-review", "credential-submissions", "linked-accounts", "account-requests", "client-tasks",
 ]);
 
 export function isGigAdminSection(section: AdminSection): section is GigAdminView {
