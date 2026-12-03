@@ -343,9 +343,10 @@ export default function ClientTasksCard({ applicationId, gig, ownEmail, groupLin
               </button>
             )}
 
-            <div className="flex flex-col gap-2 @md:flex-row @md:items-center @md:justify-between">
-              <Rules company={gig.company} />
-              <Button type="submit" variant="primary" disabled={sending || !data || remaining <= 0} className="h-10 w-full @md:h-9 @md:w-auto">
+            <Rules company={gig.company} pay={pay} />
+            <div className="flex flex-col-reverse gap-2 border-t border-[#f0f1ee] pt-3 @md:flex-row @md:items-center @md:justify-between">
+              <p className="text-[11.5px] leading-5 text-[#7a827c]">You&apos;ll get an email once the team reviews it.</p>
+              <Button type="submit" variant="primary" disabled={sending || !data || remaining <= 0} className="h-10 w-full shrink-0 @md:h-9 @md:w-auto">
                 {sending ? <Spinner /> : null}
                 {remaining <= 0 ? "Daily limit reached" : "Send for review"}
               </Button>
@@ -411,10 +412,10 @@ export default function ClientTasksCard({ applicationId, gig, ownEmail, groupLin
       {/* What was sent, and what happened to it. */}
       <div id={`${uid}-list`} className="scroll-mt-24 border-t border-[#ebedea] px-4 pb-4 pt-3 @md:px-5 @md:pb-5">
         <div className="flex flex-col gap-2 @lg:flex-row @lg:items-center @lg:justify-between">
-          <div role="tablist" aria-label="Filter clients" className="dashboard-chip-scroller -mx-1 flex gap-1 overflow-x-auto px-1">
+          <div role="tablist" aria-label="Filter clients" className="grid grid-cols-2 gap-1 @md:flex @md:flex-wrap">
             {([["all", "All"], ["Pending", "In review"], ["Approved", "Approved"], ["Rejected", "Not accepted"]] as const).map(([id, label]) => (
               <button key={id} type="button" role="tab" aria-selected={filter === id} onClick={() => { setFilter(id); setShown(PAGE); }}
-                className={cx("inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-[12.5px] font-semibold transition", filter === id ? "bg-[#1f2b24] text-white" : "text-[#4b544e] hover:bg-[#f1f3f0]")}>
+                className={cx("inline-flex h-9 min-w-0 items-center justify-between gap-1.5 rounded-lg px-2.5 text-[12.5px] font-semibold transition @md:h-8 @md:justify-start", filter === id ? "bg-[#1f2b24] text-white" : "bg-[#f6f7f5] text-[#4b544e] hover:bg-[#eef0ed] @md:bg-transparent")}>
                 {label}<span className={cx("rounded-[999px] px-1.5 text-[10.5px] tabular-nums", filter === id ? "bg-white/20" : "bg-[#eef0ed]")}>{counts[id]}</span>
               </button>
             ))}
@@ -491,22 +492,48 @@ export default function ClientTasksCard({ applicationId, gig, ownEmail, groupLin
 }
 
 /** What counts as a paid client, folded so the form stays short. */
-function Rules({ company }: { company: string }) {
+function Rules({ company, pay }: { company: string; pay: string | null }) {
+  const paid = [
+    `A new ${company} customer`,
+    "Signed up with their own email",
+    "Finished onboarding",
+  ];
+  const notPaid = [
+    "Temporary or fake inboxes",
+    "You, friends or other creators",
+    `Existing ${company} customers`,
+    "A client someone already sent",
+  ];
   return (
-    <details className="group min-w-0 text-[12px] [&_summary::-webkit-details-marker]:hidden">
-      <summary className="inline-flex cursor-pointer list-none items-center gap-1 font-semibold text-[#4b544e] hover:text-[#1a201c]">
-        What counts as a client?
-        <UiIcon.ChevronDown className="h-3.5 w-3.5 transition-transform group-open:rotate-180" />
+    <details className="group rounded-lg border border-[#ebedea] bg-[#fafbf9] text-[12.5px] open:bg-white [&_summary::-webkit-details-marker]:hidden">
+      <summary className="flex min-h-10 cursor-pointer list-none items-center justify-between gap-2 rounded-lg px-3 font-semibold text-[#3d4741] hover:text-[#1a201c] focus-visible:outline-2 focus-visible:outline-[#2e7d4f]">
+        <span>What counts as a client?</span>
+        <UiIcon.ChevronDown className="h-4 w-4 shrink-0 text-[#7a827c] transition-transform group-open:rotate-180" />
       </summary>
-      <ul className="mt-1.5 space-y-1 text-[12px] leading-5 text-[#616a64]">
-        {[
-          `A new ${company} customer who signed up with their own email and finished onboarding.`,
-          "Each client counts once, whoever sends it first.",
-          "Not paid: temporary inboxes, yourself, friends or other creators, and existing customers.",
-        ].map((rule) => (
-          <li key={rule} className="flex gap-1.5"><UiIcon.Check className="mt-1 h-3 w-3 shrink-0 text-[#2e7d4f]" />{rule}</li>
-        ))}
-      </ul>
+      <div className="grid gap-3 border-t border-[#f0f1ee] px-3 pb-3 pt-2.5 @lg:grid-cols-2 @lg:gap-6">
+        <div>
+          <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-[#1f6b3d]">Paid{pay ? ` · ${pay} each` : ""}</p>
+          <ul className="mt-1.5 space-y-1.5">
+            {paid.map((rule) => (
+              <li key={rule} className="flex items-start gap-2 leading-5 text-[#3d4741]">
+                <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-[999px] bg-[#e3f1e7] text-[#1f6b3d]"><UiIcon.Check className="h-2.5 w-2.5" /></span>
+                {rule}
+              </li>
+            ))}
+          </ul>
+        </div>
+        <div>
+          <p className="text-[11px] font-semibold uppercase tracking-[0.05em] text-[#b42318]">Not paid</p>
+          <ul className="mt-1.5 space-y-1.5">
+            {notPaid.map((rule) => (
+              <li key={rule} className="flex items-start gap-2 leading-5 text-[#3d4741]">
+                <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-[999px] bg-[#fdecea] text-[11px] font-bold leading-none text-[#b42318]" aria-hidden="true">×</span>
+                {rule}
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
     </details>
   );
 }
