@@ -1,5 +1,6 @@
 "use client";
 
+import { apiFetch as fetch } from "@/lib/api/client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CLIENT_TASK_REJECT_REASONS, clientTaskRejectionMessage, type ClientTaskSignal, type ClientTaskStatus } from "@/lib/clientTasks";
 import {
