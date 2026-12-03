@@ -144,20 +144,67 @@ async function readPlatformUserId(platform: string, handle: string, config: Pick
   return comparablePlatformUserId(platform, undefined, body?.items?.[0]?.id);
 }
 
+export type RenameCheck = {
+  handle: string;
+  /** match: same permanent ID; new: no ID was known, this one will be recorded; mismatch: a different account; unknown: not shown. */
+  identity: "match" | "new" | "mismatch" | "unknown";
+  /** Why it can't be used, when it can't. */
+  problem?: string;
+  /** Found by following the account's own reels or channel: what sync would have picked. */
+  suggested?: string;
+};
+
+async function loadAccount(sb: Sb, accountId: string) {
+  const { data: account, error } = await sb.from("linked_social_accounts").select("*").eq("id", accountId).maybeSingle();
+  databaseError(error);
+  if (!account) throw new ApiError(404, "Account not found.");
+  if (!("platform_user_id" in account)) throw new ApiError(503, "Username tracking needs the latest database update.", "schema_outdated");
+  return account as Row;
+}
+
+function cleanHandle(account: Row, input: string) {
+  const platform = accountPlatformFor(String(account.platform));
+  let handle = "";
+  try { handle = normalizeHandle(input, platform).replace(/^@/, "").toLowerCase(); } catch { /* reported below */ }
+  if (!/^[a-z0-9._-]{1,100}$/.test(handle)) throw new ApiError(400, "Enter the account's new username or profile link.", "invalid_input");
+  if (handle === String(account.handle).trim().replace(/^@/, "").toLowerCase()) throw new ApiError(400, "That's already the account's username.", "invalid_input");
+  return { platform, handle };
+}
+
+/**
+ * Checks a new username before the team saves it: whether it is the same account (by ID), and whether it is free
+ * to use. With no input, follows the account's own reels or channel to suggest the name it uses now.
+ */
+export async function checkAdminRename(accountId: string, input: string, config: Pick<SyncConfig, "youtubeApiKey">): Promise<RenameCheck | { handle: ""; identity: "unknown"; suggested?: string }> {
+  const sb = supabaseAdmin();
+  const account = await loadAccount(sb, accountId);
+  if (!input.trim()) {
+    const found = await findRenamedHandle(sb, account, config, { maxReels: 2 }).catch(() => null);
+    return { handle: "", identity: "unknown", ...(found ? { suggested: found.handle } : {}) };
+  }
+  const { platform, handle } = cleanHandle(account, input);
+  const knownId = String(account.platform_user_id ?? "");
+  const readId = await readPlatformUserId(String(account.platform), handle, config, AbortSignal.timeout(10_000));
+  const identity: RenameCheck["identity"] = !readId ? "unknown" : !knownId ? "new" : readId === knownId ? "match" : "mismatch";
+  if (identity === "mismatch") return { handle, identity, problem: `@${handle} is a different ${platform.label} account from the one linked.` };
+  const { data: live, error } = await sb.from("linked_social_accounts").select("id,platform,status").ilike("handle", handle.replace(/[\\%_]/g, (c) => `\\${c}`)).neq("status", "unlinked").neq("id", accountId);
+  databaseError(error);
+  if ((live ?? []).some((row) => accountPlatformFor(String(row.platform)).id === platform.id)) return { handle, identity, problem: `@${handle} is already linked to another account.` };
+  if (platform.id === "instagram") {
+    const { error: reserved } = await sb.rpc("assert_instagram_username_available", { p_application: String(account.application_id), p_handle: handle });
+    if (reserved?.message?.includes("instagram_username_already_linked")) return { handle, identity, problem: `@${handle} is reserved to another creator.` };
+  }
+  return { handle, identity };
+}
+
 /**
  * The team moves an account to the username its owner now uses. Whenever the new profile's ID can be read it must
  * be the linked account's ID; otherwise the reviewer's confirmation that it is the same account is recorded.
  */
 export async function renameLinkedAccountByAdmin(actorId: string, accountId: string, input: string, config: Pick<SyncConfig, "youtubeApiKey">) {
   const sb = supabaseAdmin();
-  const { data: account, error } = await sb.from("linked_social_accounts").select("*").eq("id", accountId).maybeSingle();
-  databaseError(error);
-  if (!account) throw new ApiError(404, "Account not found.");
-  if (!("platform_user_id" in account)) throw new ApiError(503, "Username tracking needs the latest database update.", "schema_outdated");
-  const platform = accountPlatformFor(String(account.platform));
-  const handle = normalizeHandle(input, platform).replace(/^@/, "").toLowerCase();
-  if (!/^[a-z0-9._-]{1,100}$/.test(handle)) throw new ApiError(400, "Enter the account's new username.", "invalid_input");
-  if (handle === String(account.handle).trim().replace(/^@/, "").toLowerCase()) throw new ApiError(400, "That's already the account's username.", "invalid_input");
+  const account = await loadAccount(sb, accountId);
+  const { platform, handle } = cleanHandle(account, input);
   const knownId = String(account.platform_user_id ?? "");
   const readId = await readPlatformUserId(String(account.platform), handle, config, AbortSignal.timeout(10_000));
   if (knownId && readId && readId !== knownId) throw new ApiError(409, `@${handle} is a different ${platform.label} account from the one linked.`, "identity_mismatch");

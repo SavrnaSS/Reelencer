@@ -759,6 +759,21 @@ function SyncBar({ account, onSynced }: { account: LinkedSocialAccount; onSynced
   );
 }
 
+/** The link follows the account through renames; say so, so a new name never looks like a new account. */
+function RenameNote({ previous }: { previous: NonNullable<LinkedSocialAccount["previousHandles"]> }) {
+  const [now] = useState(() => Date.now());
+  const latest = previous[0];
+  if (now - Date.parse(latest.changedAt) < 14 * 86_400_000) {
+    return (
+      <p className="mt-1.5 inline-flex max-w-full items-start gap-1.5 rounded-lg bg-[#eef6f0] px-2.5 py-1 text-[12px] leading-5 text-[#1d5c36]">
+        <UiIcon.Check className="mt-1 h-3 w-3 shrink-0" />
+        <span className="min-w-0 [overflow-wrap:anywhere]">Renamed from @{latest.handle} {formatRelative(latest.changedAt).toLowerCase()}. Your reels and earnings moved with it.</span>
+      </p>
+    );
+  }
+  return <p className="mt-0.5 truncate text-[12px] text-[#8a928c]">Previously @{previous.map((h) => h.handle).join(", @")}</p>;
+}
+
 function AccountDetail({
   account,
   statsEnabled,
@@ -990,6 +1005,7 @@ function AccountDetail({
                 {account.gigTitle ? ` · ${account.gigTitle}` : ""}
                 {account.company ? ` · ${account.company}` : ""}
               </p>
+              {account.previousHandles?.length ? <RenameNote previous={account.previousHandles} /> : null}
               {profileCounts.length ? (
                 <dl className="mt-2 flex flex-wrap gap-x-4 gap-y-1">
                   {profileCounts.map((c) => (

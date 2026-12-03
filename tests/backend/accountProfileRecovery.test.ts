@@ -50,6 +50,12 @@ beforeEach(() => {
       row = { ...row, profile_health: body.p_health, ...(body.p_restore ? { status: "active", handle: body.p_handle, profile_url: body.p_profile_url } : {}) };
       return json(row);
     }
+    if (table === "rpc/rename_linked_social_account") {
+      const body = JSON.parse(String(init?.body)) as Row;
+      rpcCalls.push({ rename: true, ...body });
+      row = { ...row, status: "active", handle: body.p_new_handle, profile_url: body.p_profile_url, profile_health: { status: "healthy", missingChecks: 0 } };
+      return json(row);
+    }
     if (table === "gigs") return json([{ id: "gig", title: "Creator gig", company: "Brand", payout: "₹49", payout_type: "Per post" }]);
     if (table === "social_account_posts") return json([{ id: "post", account_id: accountId, url: "https://www.instagram.com/reel/OLD/", status: "approved", source: "profile", updated_at: "2026-10-01T00:00:00Z", created_at: "2026-10-01T00:00:00Z", views: 1234 }]);
     if (["gig_applications", "integration_settings", "social_account_snapshots", "social_account_handle_history"].includes(table)) return json([]);
@@ -159,4 +165,26 @@ test("an explicit admin report creates recovery without deleting the account or 
   assert.equal(health().confirmedBy, actor.userId);
   assert.equal(result.sync_lock_token, null);
   assert.equal((await listCreatorAccounts(actor.aliases)).accountIssues?.length, 1);
+});
+
+test("the same account ID under the new name is restored at once, without the bio code", async () => {
+  row = { ...row, platform_user_id: "ig-123" };
+  mode = "no_code";
+  const result = await correct();
+  assert.equal(result.restored, true);
+  assert.match(result.message, /same account under a new username/);
+  const rename = rpcCalls.find((call) => call.rename) as Row;
+  assert.equal(rename.p_expected_handle, "creator");
+  assert.equal(rename.p_new_handle, "creator.fixed");
+  assert.equal(rename.p_platform_user_id, "ig-123");
+  assert.equal(rename.p_detected_by, "recovery");
+  assert.equal(rename.p_actor, actor.userId);
+
+  // A different ID behind the new name never takes this shortcut.
+  row = { ...row, status: "unlinked", handle: "creator", profile_health: { status: "missing", missingChecks: 2, firstMissingAt: "2026-10-27T00:00:00Z", removedAt: "2026-10-27T00:05:00Z" } };
+  rpcCalls = [];
+  mode = "wrong_identity";
+  const other = await correct();
+  assert.equal(other.restored, false);
+  assert.equal(rpcCalls.some((call) => call.rename), false);
 });
