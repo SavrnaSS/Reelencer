@@ -81,6 +81,7 @@ test('payout wording follows the gig payout type', () => {
 
 test('bio-code verification needs only the username and profile link', () => {
   assert.deepEqual(validateAccountOwnership({ handle: 'glowco.pune', profileUrl: valid.profileUrl }, ig), {});
+  assert.match(validateAccountOwnership({ handle: 'glowco.pune', profileUrl: 'https://www.instagram.com/different.creator/' }, ig).profileUrl ?? '', /must match the username/);
   const errors = validateAccountOwnership({ handle: 'bad handle!', profileUrl: 'https://x.com/a', notes: 'x'.repeat(601) }, ig);
   assert.deepEqual(Object.keys(errors).sort(), ['handle', 'notes', 'profileUrl']);
   // loginOptional drops the login requirements but still checks values that are given.

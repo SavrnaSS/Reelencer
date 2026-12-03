@@ -6,6 +6,8 @@ import { NO_STORE_HEADERS } from "@/lib/api/gigApplications";
 import { withApi } from "@/lib/api/route";
 import { deleteSnapshot, removePost, restorePost, resumePostViews, recordSnapshot, recoveredAccountView, reviewPost, setAccountStatus, setPostCpm, setPostPayoutBasis, syncAccountNow, upsertPost } from "@/lib/api/socialAccounts";
 import { reportMissingAccountProfile, restoreAccountProfile } from "@/lib/api/accountProfileRecovery";
+import { renameLinkedAccountByAdmin } from "@/lib/api/socialIdentity";
+import { resolveSyncConfig } from "@/lib/api/integrations";
 import { CPM_REASON_IDS } from "@/lib/cpmAdjustments";
 import { REMOVAL_REASONS, listRemovedAccounts, removalPreview, removeLinkedAccount, unblockRemovedAccount } from "@/lib/api/linkedAccountRemoval";
 
@@ -13,6 +15,7 @@ import { REMOVAL_REASONS, listRemovedAccounts, removalPreview, removeLinkedAccou
 
 const count = z.number().int().min(0).max(2_000_000_000).optional();
 const actions = z.discriminatedUnion("action", [
+  z.object({ action: z.literal("rename_account"), accountId: z.uuid(), handle: z.string().trim().min(1).max(200), sameAccountConfirmed: z.literal(true) }),
   z.object({ action: z.literal("report_missing_profile"), accountId: z.uuid(), notFoundConfirmed: z.literal(true) }),
   z.object({ action: z.literal("restore_profile"), accountId: z.uuid(), ownershipConfirmed: z.literal(true), handle: z.string().min(1).max(120), submittedAt: z.string().min(1).max(40) }),
   z.object({
@@ -88,6 +91,8 @@ export const POST = withApi({ auth: "admin", rateLimit: 120 }, async (req) => {
   if (!parsed.success) throw new ApiError(400, parsed.error.issues[0]?.message ?? "Invalid request.", "invalid_input");
   const body = parsed.data;
   switch (body.action) {
+    case "rename_account":
+      return NextResponse.json({ account: await recoveredAccountView(await renameLinkedAccountByAdmin(actor.user.id, body.accountId, body.handle, await resolveSyncConfig()), "admin") }, { headers: NO_STORE_HEADERS });
     case "report_missing_profile":
       return NextResponse.json({ account: await recoveredAccountView(await reportMissingAccountProfile(actor.user.id, body.accountId, body.notFoundConfirmed), "admin") }, { headers: NO_STORE_HEADERS });
     case "restore_profile":

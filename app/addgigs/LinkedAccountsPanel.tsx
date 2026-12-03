@@ -414,6 +414,7 @@ function AccountDetail({
   const [chartMetric, setChartMetric] = useState<SnapshotMetric>("followers");
   const [postEditor, setPostEditor] = useState<{ post: SocialPost | null } | null>(null);
   const [reportMissing, setReportMissing] = useState(false);
+  const [rename, setRename] = useState<{ handle: string; confirmed: boolean } | null>(null);
   const [removing, setRemoving] = useState(false);
   // Bulk approvals finish out of order: each one builds on the latest account, not the one it started from.
   const latestAccount = useRef(account);
@@ -497,8 +498,17 @@ function AccountDetail({
             {platform.label} · {account.gigTitle ?? account.gigId} · creator {account.workerCode}
           </p>
           <p className="mt-0.5 text-[11.5px] text-[#8a928c]">Linked {formatDate(account.linkedAt)}</p>
+          {account.previousHandles?.length ? (
+            <p className="mt-0.5 text-[11.5px] text-[#616a64]" title={account.previousHandles.map((h) => `@${h.handle} until ${formatDate(h.changedAt)}`).join("\n")}>
+              Previously {account.previousHandles.slice(0, 2).map((h) => `@${h.handle}`).join(", ")}{account.previousHandles.length > 2 ? ` +${account.previousHandles.length - 2}` : ""}
+              {" · "}renamed {formatDate(account.previousHandles[0].changedAt)}{account.previousHandles[0].detectedBy === "sync" ? ", found automatically" : ""}
+            </p>
+          ) : null}
           <div className="mt-2"><SocialSyncStatus account={account} now={now} /></div>
-          {account.status !== "unlinked" ? <button type="button" onClick={() => setReportMissing(true)} className="mt-1 inline-flex min-h-9 items-center rounded-md text-[11.5px] font-medium text-[#8a6a36] underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-[#8a6a36]">Profile not found?</button> : null}
+          <div className="mt-1 flex flex-wrap gap-x-4">
+            {account.status !== "unlinked" || account.profileHealth?.status === "missing" ? <button type="button" onClick={() => { setError(null); setRename({ handle: "", confirmed: false }); }} className="inline-flex min-h-9 items-center rounded-md text-[11.5px] font-medium text-[#2b5d4a] underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-[#2b5d4a]">Username changed?</button> : null}
+            {account.status !== "unlinked" ? <button type="button" onClick={() => setReportMissing(true)} className="inline-flex min-h-9 items-center rounded-md text-[11.5px] font-medium text-[#8a6a36] underline-offset-2 hover:underline focus-visible:outline-2 focus-visible:outline-[#8a6a36]">Profile not found?</button> : null}
+          </div>
         </div>
         <div className="grid w-full grid-cols-2 gap-2 sm:flex sm:w-auto sm:flex-wrap sm:items-center">
           {account.sync.available ? (
@@ -768,6 +778,27 @@ function AccountDetail({
           </section>
         ) : null}
       </div>
+      {rename ? (
+        <ConfirmDialog
+          title={`New username for @${account.handle}`}
+          body={<>Usernames are found automatically after a rename when the platform shows it. Use this when it can&apos;t. Reels, earnings and history stay on this account, and @{account.handle} stays reserved to this creator.</>}
+          confirmLabel="Update username"
+          icon={ICONS.refresh}
+          busy={busy === "rename"}
+          confirmDisabled={!rename.handle.trim() || !rename.confirmed}
+          onCancel={() => setRename(null)}
+          onConfirm={() => { void run<{ account: LinkedSocialAccount }>("rename", { action: "rename_account", accountId: account.id, handle: rename.handle.trim(), sameAccountConfirmed: true }, (payload) => { onChange(payload.account); setRename(null); }); }}
+        >
+          <label className="mt-4 block text-[12.5px] font-semibold text-[#1a201c]" htmlFor="rename-handle">New username or profile link</label>
+          <input id="rename-handle" autoFocus autoCapitalize="none" spellCheck={false} value={rename.handle} onChange={(e) => setRename({ ...rename, handle: e.target.value })} placeholder={platform.id === "youtube" ? "@newhandle" : "new.username"} className={`${fieldClass} mt-1 h-10`} />
+          <label className="mt-3 flex items-start gap-2 text-[12.5px] leading-5 text-[#4b544e]">
+            <input type="checkbox" checked={rename.confirmed} onChange={(e) => setRename({ ...rename, confirmed: e.target.checked })} className="mt-0.5 h-4 w-4 shrink-0 accent-[#1f6b3d]" />
+            I opened the new profile and it&apos;s the same account (same reels and followers).
+          </label>
+          <p className="mt-2 text-[11.5px] leading-5 text-[#7a827c]">If the platform shows a different account ID behind the new name, the update is refused.</p>
+          {error && busy !== "rename" ? <p role="alert" className="mt-3 rounded-lg bg-[#fdf2f1] px-3 py-2 text-[12.5px] text-[#8e1f1a]">{error}</p> : null}
+        </ConfirmDialog>
+      ) : null}
       {reportMissing ? <ConfirmDialog title={`Mark @${account.handle} as missing?`} body="Confirm that you opened the profile and it could not be found. This removes it from Linked and asks the creator to verify or correct it. Saved reels and earnings are retained." confirmLabel="I checked — profile not found" icon={ICONS.alert} busy={busy === "missing"} onCancel={() => setReportMissing(false)} onConfirm={() => { void run<{ account: LinkedSocialAccount }>("missing", { action: "report_missing_profile", accountId: account.id, notFoundConfirmed: true }, payload => { onChange(payload.account); setReportMissing(false); }); }} /> : null}
     </article>
   );

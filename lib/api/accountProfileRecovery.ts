@@ -1,5 +1,5 @@
 import "server-only";
-import { accountPlatformFor, normalizeHandle, validateAccountOwnership } from "@/lib/accountSetup";
+import { accountPlatformFor, INSTAGRAM_USERNAME_ALREADY_LINKED, normalizeHandle, validateAccountOwnership } from "@/lib/accountSetup";
 import { makeVerifyCode } from "@/lib/accountRequests";
 import { readProfileHealth, PROFILE_RECOVERY_COOLDOWN_MS, type AccountProfileHealth } from "@/lib/accountProfileHealth";
 import { deriveSecretBytes } from "@/lib/secretCrypto";
@@ -8,6 +8,8 @@ import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { ApiError, databaseError } from "./errors";
 import { readInstagramAccountOwnership } from "./accountOwnershipReader";
 import { resolveSyncConfig } from "./integrations";
+import { assertInstagramUsernameAvailable } from "./socialLink";
+import { applyRename } from "./socialIdentity";
 
 type Row = Record<string, unknown>;
 type Sb = ReturnType<typeof supabaseAdmin>;
@@ -90,6 +92,7 @@ export async function recoverAccountProfile(actor: { userId: string; aliases: st
   if (firstError) throw new ApiError(400, firstError, "invalid_input");
   const handle = normalizeHandle(input.handle, platform);
   if (normalizeHandle(input.profileUrl, platform).toLowerCase() !== handle.toLowerCase()) throw new ApiError(400, "The profile link must match the username.", "invalid_input");
+  await assertInstagramUsernameAvailable(sb, String(row.application_id), platform.label, handle);
   const before = readProfileHealth(row.profile_health)!;
   const wait = Date.parse(before.recovery?.submittedAt ?? "") + PROFILE_RECOVERY_COOLDOWN_MS - Date.now();
   if (wait > 0) throw new ApiError(429, `Checked recently. Try again in ${Math.ceil(wait / 1000)} seconds.`, "cooldown");
@@ -106,6 +109,18 @@ export async function recoverAccountProfile(actor: { userId: string; aliases: st
       message: missing ? `The platform still could not find @${handle}. Check the username and profile link.` : "Automatic verification is unavailable. Keep the code in your bio so the team can verify your profile." } };
     return { row: await save(sb, row, health), restored: false, message: health.recovery!.message };
   }
+  // The same permanent account ID under the new name is the same account, renamed: no code needed.
+  const knownId = String(row.platform_user_id ?? "");
+  if (knownId && profile?.externalId === knownId) {
+    try {
+      const restored = await applyRename(sb, row, { handle, platformUserId: knownId, evidence: `@${handle} has the linked account's ID.` }, "recovery", { actorId: actor.userId });
+      return { row: restored, restored: true, message: `@${handle} is the same account under a new username. It's linked again.` };
+    } catch (error) {
+      if (!(error instanceof ApiError) || ![INSTAGRAM_USERNAME_ALREADY_LINKED, "profile_already_linked", "profile_account_limit"].includes(error.code)) throw error;
+      health = { ...health, recovery: { ...health.recovery!, manualReview: true, message: error.message } };
+      return { row: await save(sb, row, health), restored: false, message: health.recovery!.message };
+    }
+  }
   // Meta business IDs and public Instagram IDs are different identity namespaces. An uncertain comparison needs
   // manual verification, rather than falsely declaring the creator's account a different profile.
   const identityDiffers = !!row.external_id && !!profile?.externalId && String(row.external_id) !== profile.externalId;
@@ -119,7 +134,7 @@ export async function recoverAccountProfile(actor: { userId: string; aliases: st
       const restored = await save(sb, row, { status: "healthy", checkedAt: now, missingChecks: 0 }, { handle, profileUrl: input.profileUrl.trim(), externalId: profile.externalId, actorId: actor.userId });
       return { row: restored, restored: true, message: `@${handle} is verified and linked again.` };
     } catch (error) {
-      if (!(error instanceof ApiError) || !["profile_already_linked", "profile_account_limit"].includes(error.code)) throw error;
+      if (!(error instanceof ApiError) || ![INSTAGRAM_USERNAME_ALREADY_LINKED, "profile_already_linked", "profile_account_limit"].includes(error.code)) throw error;
       health = { ...health, recovery: { ...health.recovery!, manualReview: true, message: error.message } };
     }
   } else {

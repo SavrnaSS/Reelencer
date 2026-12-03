@@ -1,4 +1,4 @@
-import type { LinkedSocialAccount } from "./socialAnalytics";
+import { readPreviousHandles, type LinkedSocialAccount } from "./socialAnalytics";
 import { readAccountPayoutPlan, readPayoutBasis } from "./payoutPlans";
 import { readCpmAdjustment } from "./cpmAdjustments";
 import { readProfileHealth } from "./accountProfileHealth";
@@ -45,6 +45,7 @@ export function linkedAccountsData(value: unknown): LinkedAccountsData {
         ...(account.walletCredits !== undefined ? { walletCredits: readSocialAccountWalletCredits(account.walletCredits) } : {}),
         ...(readAccountPayoutPlan(account.payoutPlan) ? { payoutPlan: readAccountPayoutPlan(account.payoutPlan) } : {}),
         ...(readProfileHealth(account.profileHealth) ? { profileHealth: readProfileHealth(account.profileHealth) } : {}),
+        ...(readPreviousHandles(account.previousHandles) ? { previousHandles: readPreviousHandles(account.previousHandles) } : {}),
         sync: pick(account.sync, ["available", "status", "lastSyncedAt", "lastAttemptAt", "nextSyncAt", "inProgress", "consecutiveFailures", "provider", "errorCode", "error"]),
         snapshots: account.snapshots.map(snapshot => {
           if (!record(snapshot)) throw new Error("Invalid account snapshot.");

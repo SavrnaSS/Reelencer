@@ -11,6 +11,8 @@ import {
   blockedRemovedHandle,
   canReadBio,
   handleBlocked,
+  INSTAGRAM_USERNAME_ALREADY_LINKED,
+  INSTAGRAM_USERNAME_ALREADY_LINKED_MESSAGE,
   latestPrimaryRemoval,
   needsRelink,
   readRemovedAccounts,
@@ -30,6 +32,7 @@ import {
   type RemovedAccountRecord,
 } from "@/lib/accountSetup";
 import { removalHeadline } from "@/lib/linkedAccountRemovalCopy";
+import { LEGAL } from "@/lib/legal";
 import { formatCompact } from "@/lib/socialAnalytics";
 import { BIO_PREVIEW_DEBOUNCE_MS, BIO_PREVIEW_TIMEOUT_MS, bioCheckWithSignal, bioPreviewNextDelay, bioPreviewRetryAfter, submittedBioNextDelay } from "@/lib/bioPreviewSchedule";
 import { Button, Icon as UiIcon, Skeleton, buttonClassName, cx, formatRelative } from "./dashboardUi";
@@ -137,11 +140,13 @@ function useVerifyCode(applicationId: string, known: string | undefined, enabled
 
 type ResolvedPreview =
   | { state: "not_found" | "unreadable" | "error"; handle: string; at: number; message?: string; reason?: string }
+  | { state: "already_linked"; handle: string; at: number }
   | { state: "found"; handle: string; at: number; codeFound: boolean; isPrivate?: boolean; followers?: number; posts?: number };
 type LivePreview = { state: "idle" | "manual" } | { state: "checking"; handle: string; previous?: ResolvedPreview } | ResolvedPreview;
 type PreviewRecord = { key: string; value: LivePreview; failures: number; retryAt?: number; notBefore?: number };
 type PreviewActivity = "active" | "offline" | "hidden";
 const isResolved = (preview: LivePreview): preview is ResolvedPreview => preview.state !== "idle" && preview.state !== "manual" && preview.state !== "checking";
+const previewComplete = (preview?: LivePreview) => preview?.state === "manual" || preview?.state === "already_linked" || (preview?.state === "found" && preview.codeFound);
 const previewActivity = (): PreviewActivity => !navigator.onLine ? "offline" : document.hidden ? "hidden" : "active";
 const serverPreviewActivity = (): PreviewActivity => "active";
 const subscribePreviewActivity = (listener: () => void) => {
@@ -166,7 +171,7 @@ function useLivePreview(applicationId: string, handle: string | null, code: stri
   const key = JSON.stringify([applicationId, target, code]);
   const active = record?.key === key ? record : null;
   const preview = active?.value;
-  const settled = preview?.state === "manual" || (preview?.state === "found" && preview.codeFound);
+  const settled = previewComplete(preview);
   const retryAt = active?.retryAt;
   const notBefore = active?.notBefore;
 
@@ -189,7 +194,7 @@ function useLivePreview(applicationId: string, handle: string | null, code: stri
           if (current?.key !== key) return current;
           const failed = value.state === "unreadable" || value.state === "error";
           const failures = failed ? current.failures + 1 : 0;
-          const complete = value.state === "manual" || (value.state === "found" && value.codeFound);
+          const complete = previewComplete(value);
           const delay = complete ? 0 : bioPreviewNextDelay(value.state, failures, retryAfterMs);
           return {
             key, value, failures,
@@ -207,7 +212,9 @@ function useLivePreview(applicationId: string, handle: string | null, code: stri
         const checkedAt = typeof payload?.checkedAt === "string" ? Date.parse(payload.checkedAt) : NaN;
         const at = Number.isFinite(checkedAt) ? checkedAt : receivedAt;
         const retryAfterMs = bioPreviewRetryAfter(response.headers.get("Retry-After"), payload?.retryAfterSeconds, receivedAt);
-        if (!response.ok) {
+        if (payload?.code === INSTAGRAM_USERNAME_ALREADY_LINKED) {
+          finish({ state: "already_linked", handle: target, at });
+        } else if (!response.ok) {
           finish({ state: "error", handle: target, at, reason: response.status === 429 ? "rate_limited" : payload?.code, message: payload?.error || "Couldn't check the bio. We'll try again." }, retryAfterMs);
         } else if (payload?.state === "manual") finish({ state: "manual" });
         else if (payload?.state === "found" && typeof payload.handle === "string" && payload.handle.toLowerCase() === target.toLowerCase()) {
@@ -236,7 +243,7 @@ function useLivePreview(applicationId: string, handle: string | null, code: stri
   return { preview: current, checkNow, activity, retryAt, notBefore };
 }
 
-type SubmittedCheck = { key: string; request: number; checking: boolean; message: string | null; retryAt: number };
+type SubmittedCheck = { key: string; request: number; checking: boolean; message: string | null; retryAt: number; blocked?: boolean };
 const timestamp = (value?: string) => value && Number.isFinite(Date.parse(value)) ? Date.parse(value) : 0;
 
 /** Submitted-account reads must also respect the write endpoint's cooldown and avoid overlapping checks. */
@@ -250,11 +257,12 @@ function useSubmittedBioCheck(applicationId: string, setup: AccountSetupView | u
   const minimum = (ACCOUNT_REQUEST_LIMITS.recheckSeconds + 5) * 1000;
   const serverNotBefore = Math.max(timestamp(setup?.checkedAt) ? timestamp(setup?.checkedAt) + minimum : 0, timestamp(setup?.ownershipRetryAt));
   const active = record?.key === key ? record : null;
+  const blocked = !!active?.blocked;
   const retryAt = Math.max(active?.retryAt ?? 0, serverNotBefore);
   useEffect(() => { updatedRef.current = onUpdated; }, [onUpdated]);
 
   const recheck = useCallback(async (silent = false) => {
-    if (!enabled || activity !== "active") return;
+    if (!enabled || blocked || activity !== "active") return;
     if (!runtime.current || runtime.current.key !== key) runtime.current = { key, sequence: 0, failures: 0, retryAt: 0 };
     const current = runtime.current;
     if (current.controller && !current.controller.signal.aborted) return;
@@ -270,8 +278,9 @@ function useSubmittedBioCheck(applicationId: string, setup: AccountSetupView | u
     setRecord(previous => ({ key, request, checking: true, message: silent && previous?.key === key ? previous.message : null, retryAt: current.retryAt }));
     const finish = (state: string, message: string | null, retryAfterMs = 0) => {
       current.failures = state === "unreadable" || state === "error" ? current.failures + 1 : 0;
-      current.retryAt = Date.now() + submittedBioNextDelay(state, current.failures, retryAfterMs, minimum);
-      setRecord(previous => previous?.key === key && previous.request === request ? { key, request, checking: false, message, retryAt: current.retryAt } : previous);
+      const blocked = state === "already_linked";
+      current.retryAt = blocked ? 0 : Date.now() + submittedBioNextDelay(state, current.failures, retryAfterMs, minimum);
+      setRecord(previous => previous?.key === key && previous.request === request ? { key, request, checking: false, message, retryAt: current.retryAt, blocked } : previous);
     };
     try {
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(BIO_PREVIEW_TIMEOUT_MS)]);
@@ -281,7 +290,8 @@ function useSubmittedBioCheck(applicationId: string, setup: AccountSetupView | u
       const nextSetup = payload?.proposal?.accountSetup;
       const retryAfterMs = Math.max(bioPreviewRetryAfter(response.headers.get("Retry-After"), payload?.retryAfterSeconds), timestamp(nextSetup?.ownershipRetryAt) - Date.now());
       if (!response.ok) {
-        finish("error", response.status === 429 ? "Bio checks are taking a short pause. Keep your code in the bio; we'll retry automatically." : payload?.error || "Couldn't check right now. We'll retry after a short pause.", retryAfterMs);
+        if (payload?.code === INSTAGRAM_USERNAME_ALREADY_LINKED) finish("already_linked", null);
+        else finish("error", response.status === 429 ? "Bio checks are taking a short pause. Keep your code in the bio; we'll retry automatically." : payload?.error || "Couldn't check right now. We'll retry after a short pause.", retryAfterMs);
         return;
       }
       if (payload?.id !== applicationId || !nextSetup) {
@@ -297,20 +307,24 @@ function useSubmittedBioCheck(applicationId: string, setup: AccountSetupView | u
       if (current.controller === controller) current.controller = undefined;
       setRecord(previous => previous?.key === key && previous.request === request && previous.checking ? { ...previous, checking: false } : previous);
     }
-  }, [activity, applicationId, enabled, key, minimum, serverNotBefore]);
+  }, [activity, applicationId, blocked, enabled, key, minimum, serverNotBefore]);
 
   useEffect(() => {
     const resuming = activity === "active" && previousActivity.current !== "active";
     previousActivity.current = activity;
-    if (!enabled || activity !== "active") return;
+    if (!enabled || blocked || activity !== "active") return;
     const current = runtime.current?.key === key ? runtime.current : null;
     const due = Math.max(retryAt, current?.retryAt ?? 0, Date.now() + (resuming ? 0 : 1500));
     const timer = window.setTimeout(() => void recheck(true), Math.min(2_147_000_000, Math.max(0, due - Date.now())));
     return () => window.clearTimeout(timer);
-  }, [activity, enabled, key, recheck, retryAt]);
+  }, [activity, blocked, enabled, key, recheck, retryAt]);
 
   useEffect(() => () => { runtime.current?.controller?.abort(); }, [key, enabled, activity]);
-  return { checking: activity === "active" && !!active?.checking, checkMessage: active?.message, recheck, activity, retryAt };
+  return { checking: activity === "active" && !!active?.checking, checkMessage: active?.message, blocked, recheck, activity, retryAt };
+}
+
+function LinkedUsernameHelp() {
+  return <>If you think this is a mistake, <a href={`mailto:${LEGAL.email}`} className="font-semibold underline underline-offset-2">contact support</a>.</>;
 }
 
 /** How long the creator has to keep typing or cancel before a found account is sent for verification. */
@@ -616,11 +630,12 @@ export default function AccountSetupPanel({
   const [noteOpen, setNoteOpen] = useState(!!setup?.notes);
   const [submitting, setSubmitting] = useState(false);
   const [serverError, setServerError] = useState<string | null>(null);
+  const [conflictingHandle, setConflictingHandle] = useState<string | null>(null);
   const [justSent, setJustSent] = useState(false);
 
   /* Bio checks: manual "Check again", plus a quiet background re-check while the code hasn't shown up. */
   const autoCheck = !verified && !formOpen && setup?.status === "Submitted" && readable && !owned;
-  const { checking, checkMessage, recheck, activity: submittedActivity, retryAt: submittedRetryAt } = useSubmittedBioCheck(application.id, setup, autoCheck, onUpdated);
+  const { checking, checkMessage, blocked: submittedConflict, recheck, activity: submittedActivity, retryAt: submittedRetryAt } = useSubmittedBioCheck(application.id, setup, autoCheck, onUpdated);
 
   // A removed, blocked handle is refused straight away, before any lookup or automatic send.
   const reused = values.handle ? blockedRemovedHandle(application.proposal?.removedAccounts, normalizeHandle(values.handle, platform), platform.label) : null;
@@ -628,18 +643,19 @@ export default function AccountSetupPanel({
   const turnedDown = !reused && values.handle ? rejectedHandle(application.proposal?.rejectedAccounts, normalizeHandle(values.handle, platform), platform.label) : null;
   const errors = reused ? { ...baseErrors, handle: removedHandleMessage(reused.handle) } : turnedDown ? { ...baseErrors, handle: rejectedHandleMessage(turnedDown.handle) } : baseErrors;
   const visibleError = (key: keyof AccountOwnershipInput) => (touched[key] || (key === "handle" && reused) ? errors[key] : undefined);
-  // Entering the username is the confirmation (the consent line says so), so a valid one with a code is ready to send.
-  const ready = Object.keys(errors).length === 0 && !!code;
   // Live lookup of the account while the form is open: steps tick off as the account and the code appear.
-  const liveHandle = formOpen && readable && !!code && !!values.handle && !errors.handle ? normalizeHandle(values.handle, platform) : null;
+  const handleName = normalizeHandle(values.handle, platform);
+  const liveHandle = formOpen && readable && !!code && !!handleName && !errors.handle ? handleName : null;
   const { preview: live, checkNow, activity: liveActivity, retryAt: liveRetryAt, notBefore: liveNotBefore } = useLivePreview(application.id, liveHandle, code, formOpen && readable);
   // While a re-check runs, keep showing what the last one found for this username.
   const liveShown = live.state === "checking" ? live.previous : isResolved(live) ? live : undefined;
   const accountFound = liveShown?.state === "found";
   const codeLive = liveShown?.state === "found" && liveShown.codeFound;
+  const alreadyLinked = liveShown?.state === "already_linked" || conflictingHandle === handleName;
+  const ready = Object.keys(errors).length === 0 && !!code && !alreadyLinked;
 
   /* Automatic sending: once the username checks out, it's sent for verification on its own after a short countdown. */
-  const sendKey = JSON.stringify([normalizeHandle(values.handle, platform), values.profileUrl.trim(), values.notes.trim()]);
+  const sendKey = JSON.stringify([handleName, values.profileUrl.trim(), values.notes.trim()]);
   const savedKey = setup ? JSON.stringify([setup.handle, (setup.profileUrl ?? "").trim(), (setup.notes ?? "").trim()]) : null;
   const [pausedKey, setPausedKey] = useState<string | null>(null);
   const [failedKey, setFailedKey] = useState<string | null>(null);
@@ -649,7 +665,8 @@ export default function AccountSetupPanel({
   const autoSending = formOpen && ready && !submitting && lookupSettled && liveActivity === "active"
     && sendKey !== savedKey && sendKey !== pausedKey && sendKey !== failedKey;
 
-  const set = (key: keyof AccountOwnershipInput, raw: string) =>
+  const set = (key: keyof AccountOwnershipInput, raw: string) => {
+    if (key === "handle" && conflictingHandle && normalizeHandle(raw, platform) !== conflictingHandle) setConflictingHandle(null);
     setValues((prev) => {
       // The field already shows an "@" prefix, so a typed or pasted "@" is dropped straight away.
       const value = key === "handle" ? raw.replace(/^\s*@+/, "") : raw;
@@ -660,6 +677,7 @@ export default function AccountSetupPanel({
       }
       return next;
     });
+  };
   const blur = (key: keyof AccountOwnershipInput) => {
     setTouched((prev) => ({ ...prev, [key]: true }));
     // Tidy pasted values: "@Name" or a full profile link become the bare handle.
@@ -677,9 +695,13 @@ export default function AccountSetupPanel({
       const response = await fetch(ENDPOINT, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ applicationId: application.id, handle: normalizeHandle(values.handle, platform), profileUrl: values.profileUrl, notes: values.notes }),
+        body: JSON.stringify({ applicationId: application.id, handle: handleName, profileUrl: values.profileUrl, notes: values.notes }),
       });
       const payload = await response.json().catch(() => null);
+      if (payload?.code === INSTAGRAM_USERNAME_ALREADY_LINKED) {
+        setConflictingHandle(handleName);
+        return;
+      }
       if (!response.ok) throw new Error(payload?.error || "Your account couldn't be sent. Try again.");
       setEditing(false);
       setJustSent(true);
@@ -739,7 +761,14 @@ export default function AccountSetupPanel({
   if (!formOpen && setup) {
     const ownership = setup.ownership ?? (readable ? "missing" : "manual");
     const shownCode = code ?? setup.verifyCode ?? "your code";
-    const status = owned
+    const status = submittedConflict
+      ? {
+          tone: "warning" as const,
+          pill: "Already linked",
+          title: INSTAGRAM_USERNAME_ALREADY_LINKED_MESSAGE,
+          detail: <LinkedUsernameHelp />,
+        }
+      : owned
       ? {
           tone: "success" as const,
           pill: "Ownership confirmed",
@@ -850,7 +879,7 @@ export default function AccountSetupPanel({
               </div>
             </div>
 
-            {!owned ? (
+            {!owned && !submittedConflict ? (
               <div className="border-t border-black/[0.05] bg-white/70 p-3.5 @md:p-4">
                 <p className="text-[12px] leading-5 text-[#4b544e]">
                   Copy your code, paste it anywhere in the {platform.label} bio and save.{readable ? " We'll spot it on our own." : " The reviewer looks for it."}
@@ -867,7 +896,7 @@ export default function AccountSetupPanel({
               </div>
             ) : null}
 
-            {autoCheck || checkMessage ? (
+            {((autoCheck && !submittedConflict) || checkMessage) ? (
               <div className="space-y-1.5 border-t border-black/[0.05] px-3.5 py-2.5 @md:px-4">
                 {autoCheck ? (
                   <div className="flex items-center justify-between gap-3">
@@ -925,8 +954,8 @@ export default function AccountSetupPanel({
   const urlLooksRight = !!values.profileUrl && isPlatformProfileUrl(values.profileUrl, platform);
   const showLinkField = linkOpen || !!visibleError("profileUrl") || (!!values.handle && !values.profileUrl);
   const handleOk = !!values.handle && !errors.handle;
+  const handleError = alreadyLinked ? INSTAGRAM_USERNAME_ALREADY_LINKED_MESSAGE : visibleError("handle");
   /* ---------------- Automatic verification ---------------- */
-  const handleName = normalizeHandle(values.handle, platform);
   const shownCodeLabel = code ?? "your code";
   const failed = failedKey === sendKey;
   const paused = pausedKey === sendKey && !autoSending;
@@ -1004,7 +1033,7 @@ export default function AccountSetupPanel({
                 : liveActivity === "offline"
                   ? { tone: "neutral", headline: "You're offline", detail: "We'll look the account up when you reconnect." }
                   : { tone: "active", headline: `Finding @${handleName} on ${platform.label}…`, detail: facts || "This takes a moment." };
-  const showStatus = formOpen && handleOk && !visibleError("handle");
+  const showStatus = formOpen && handleOk && !handleError;
 
   const steps: { title: string; hint?: string; done?: boolean; body: ReactNode }[] = [
     {
@@ -1068,7 +1097,7 @@ export default function AccountSetupPanel({
             <label htmlFor={ids.handle} className="sr-only">
               {platform.label} username
             </label>
-            <div className={cx("flex items-center overflow-hidden rounded-lg border bg-white shadow-[0_1px_2px_rgba(26,32,28,0.04)] focus-within:ring-2", fieldTone(visibleError("handle")))}>
+            <div className={cx("flex items-center overflow-hidden rounded-lg border bg-white shadow-[0_1px_2px_rgba(26,32,28,0.04)] focus-within:ring-2", fieldTone(handleError))}>
               <span className="pl-3 text-[15px] text-[#8a928c]" aria-hidden="true">
                 @
               </span>
@@ -1083,15 +1112,15 @@ export default function AccountSetupPanel({
                 spellCheck={false}
                 autoComplete="off"
                 enterKeyHint="done"
-                aria-invalid={!!visibleError("handle")}
-                aria-describedby={visibleError("handle") ? `${ids.handle}-error` : `${ids.handle}-link`}
+                aria-invalid={!!handleError}
+                aria-describedby={handleError ? `${ids.handle}-error` : `${ids.handle}-link`}
                 className="h-11 min-w-0 flex-1 bg-transparent pl-0.5 pr-3 text-[16px] text-[#1a201c] outline-none placeholder:text-[#9aa29c] sm:text-[14px]"
               />
-              {handleOk ? <UiIcon.Check className="mr-3 h-4 w-4 shrink-0 text-[#2e7d4f]" /> : null}
+              {handleOk && !alreadyLinked ? <UiIcon.Check className="mr-3 h-4 w-4 shrink-0 text-[#2e7d4f]" /> : null}
             </div>
-            {visibleError("handle") ? (
-              <p id={`${ids.handle}-error`} className="mt-1.5 text-[12px] text-[#b42318]">
-                {visibleError("handle")}
+            {handleError ? (
+              <p id={`${ids.handle}-error`} role={alreadyLinked ? "alert" : undefined} className="mt-1.5 text-[12px] text-[#b42318]">
+                {handleError} {alreadyLinked ? <LinkedUsernameHelp /> : null}
               </p>
             ) : showStatus ? (
               <AutoVerifyStatus stages={statusStages} tone={status.tone} headline={status.headline} detail={status.detail} countdown={autoSending} action={status.action} />

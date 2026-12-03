@@ -509,3 +509,69 @@ export async function fetchInstagramProfileSummary(input: string, lookFor?: stri
   if (signal.aborted) throw new SocialSyncError("Instagram did not respond within the profile reading time limit.", "timeout");
   throw firstError;
 }
+
+export type InstagramPostOwner = { username: string; id?: string };
+const USERNAME = /^(?!.*\.\.)(?!\.)(?!.*\.$)[a-z0-9._]{1,30}$/;
+const username = (value: unknown) => {
+  const name = String(value ?? "").trim().replace(/^@/, "").toLowerCase();
+  return USERNAME.test(name) ? name : undefined;
+};
+
+/**
+ * Who posted a reel, read from its public page. A post keeps pointing to its account after a rename, so a reel this
+ * account already verified names the account's current username. Only structured data and the page's own
+ * metadata count; captions and comments can mention anyone. Sources that disagree are not trusted.
+ */
+export function extractInstagramPostOwner(html: string, code: string): InstagramPostOwner | undefined {
+  if (!/^[\w-]{1,100}$/.test(code)) return undefined;
+  const found = new Map<string, string | undefined>();
+  const add = (name: string | undefined, id?: string) => { if (name) found.set(name, found.get(name) ?? id); };
+  const objects = embeddedObjects(html);
+  for (const post of objects) {
+    if (String(post.shortcode ?? post.code ?? "") !== code) continue;
+    const owner = row(post.owner ?? post.user);
+    add(username(owner.username), numericOwnerId(owner.id ?? owner.pk));
+  }
+  for (const object of objects) {
+    if (postPath(String(object.url ?? object["@id"] ?? ""))?.split("/")[2] !== code) continue;
+    for (const author of Array.isArray(object.author) ? object.author : [object.author]) {
+      const a = row(author);
+      add(username(a.alternateName) ?? username(String(a.url ?? "").match(/^https:\/\/(?:www\.)?instagram\.com\/([^/?#]+)\/?$/i)?.[1]));
+    }
+  }
+  const meta: Record<string, string> = {};
+  for (const tag of html.matchAll(/<meta\b[^>]*>/gi)) {
+    const attrs: Record<string, string> = {};
+    for (const attr of tag[0].matchAll(/([\w:-]+)\s*=\s*(["'])([\s\S]*?)\2/g)) attrs[attr[1].toLowerCase()] = decode(attr[3]);
+    meta[attrs.property || attrs.name || ""] = attrs.content || "";
+  }
+  if (postPath(meta["og:url"] || "")?.split("/")[2] === code) {
+    add(username((meta["og:description"] || meta.description || "").match(/(?:^| - )@?([A-Za-z0-9._]{1,30}) on (?:[A-Z][a-z]+ \d|\d)/)?.[1]));
+  }
+  // The embed page names its author in a header link, not in JSON.
+  if (/\/embed\/?/.test(meta["og:url"] ?? "") || html.includes("EmbeddedMedia")) {
+    add(username(html.match(/class="[^"]*\bUsernameText\b[^"]*"[^>]*>\s*([A-Za-z0-9._]{1,30})\s*</)?.[1]));
+  }
+  if (found.size !== 1) return undefined;
+  const [[name, id]] = [...found];
+  return { username: name, ...(id ? { id } : {}) };
+}
+
+/** Reads a reel's owner from its public embed, then its page; undefined when neither names one clearly. */
+export async function fetchInstagramPostOwner(url: string, options: { signal?: AbortSignal } = {}): Promise<InstagramPostOwner | undefined> {
+  const canonical = canonicalInstagramReelUrl(url);
+  if (!canonical) return undefined;
+  const path = new URL(canonical).pathname;
+  const code = path.split("/")[2];
+  const signal = options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(6000)]) : AbortSignal.timeout(6000);
+  for (const page of [`${path}embed/captioned/`, path]) {
+    if (signal.aborted) break;
+    try {
+      const owner = extractInstagramPostOwner(await readPage(page, AbortSignal.any([signal, AbortSignal.timeout(3000)])), code);
+      if (owner) return owner;
+    } catch (error) {
+      if (rateLimited(error)) throw error;
+    }
+  }
+  return undefined;
+}

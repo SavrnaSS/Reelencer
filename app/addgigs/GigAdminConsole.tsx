@@ -1677,11 +1677,14 @@ function GigAdminConsole({
     };
     pendingApplicationWrites.current++;
     reads.abort("applications");
-    setApps((prev) => {
-      const next = prev.map((a) => (a.id === app.id ? { ...a, status, decidedAt, proposal: nextProposal } : a));
-      writeLS(LS_KEYS.GIG_APPS, next);
-      return next;
-    });
+    const approving = status === "Accepted" && app.status !== "Accepted";
+    if (!approving) {
+      setApps((prev) => {
+        const next = prev.map((a) => (a.id === app.id ? { ...a, status, decidedAt, proposal: nextProposal } : a));
+        writeLS(LS_KEYS.GIG_APPS, next);
+        return next;
+      });
+    }
     if (!options?.quiet) setApplicationNotice(null);
 
     try {
@@ -1704,7 +1707,9 @@ function GigAdminConsole({
         throw new Error(payload?.error || "Unable to update recruiter workflow.");
       }
       reads.abort("applications");
-      setApps(previous => previous.map(item => item.id === app.id ? { ...item, status, decidedAt, proposal: nextProposal } : item));
+      setApps(previous => previous.map(item => item.id === app.id ? {
+        ...item, status: payload?.status ?? status, decidedAt: payload?.decidedAt ?? decidedAt, proposal: payload?.proposal ?? nextProposal,
+      } : item));
       if (!options?.quiet) {
         if (payload?.mailStatus?.sent) {
           setApplicationNotice({ tone: "success", text: `Worker notification sent to ${payload.mailStatus.recipient}.` });
@@ -1751,6 +1756,7 @@ function GigAdminConsole({
     setApplicationBulkProgress({ label: `${label}…`, done: 0, total: targets.length });
     const ok: string[] = [];
     const failed: string[] = [];
+    const errors = new Set<string>();
     let mailed = 0;
     try {
       await runPool(
@@ -1765,7 +1771,10 @@ function GigAdminConsole({
                 })
               : await persistApplicationReview(app, message, action, { quiet: true });
           if (result.ok) ok.push(app.id);
-          else failed.push(app.id);
+          else {
+            failed.push(app.id);
+            if (result.error) errors.add(result.error);
+          }
           if (result.mailSent) mailed += 1;
         },
         (done) => setApplicationBulkProgress((prev) => (prev ? { ...prev, done } : prev))
@@ -1777,7 +1786,7 @@ function GigAdminConsole({
       });
       setApplicationNotice(
         failed.length
-          ? { tone: "danger", text: `${label}: ${ok.length} ${verb}, ${failed.length} failed (${names.join(", ")}). Failed ones stay selected.` }
+          ? { tone: "danger", text: `${label}: ${ok.length} ${verb}, ${failed.length} failed (${names.join(", ")}). ${[...errors, "Failed ones stay selected."].join(" ")}` }
           : { tone: "success", text: `${label}: ${ok.length} application${ok.length === 1 ? "" : "s"} ${verb} · ${mailed} email${mailed === 1 ? "" : "s"} sent.` }
       );
       setSelectedApplicationIds((prev) => prev.filter((id) => !ok.includes(id)));

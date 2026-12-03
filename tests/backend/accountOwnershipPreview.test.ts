@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { NextRequest } from "next/server";
 import { AccountOwnershipCooldownError, accountVerifyCode, checkAccountOwnership, previewAccountOwnership } from "../../lib/api/accountSetup";
 import { encodeWorkerName } from "../../lib/api/gigApplications";
-import type { StoredAccountSetup } from "../../lib/accountSetup";
+import { INSTAGRAM_USERNAME_ALREADY_LINKED, type StoredAccountSetup } from "../../lib/accountSetup";
 import { GET, POST } from "../../app/api/gig-applications/account-setup/route";
 
 const originalEnv = { ...process.env }, originalFetch = globalThis.fetch;
@@ -13,6 +13,7 @@ let mode: "found" | "empty" | "missing_code" | "wrong_profile" | "limited" | "lo
 let release: (() => void) | undefined, started: (() => void) | undefined;
 let submitted: StoredAccountSetup | undefined, proposalWrites: number;
 let applicationStatus: string;
+let alreadyLinked: boolean;
 const decisionTime = "2026-11-01T12:00:00.000Z";
 const json = (value: unknown) => Response.json(value);
 
@@ -27,9 +28,13 @@ beforeEach(() => {
   process.env.NEXT_PUBLIC_ENABLE_DEMO_MODE = "false";
   mode = "found"; profileReads = 0; release = undefined; started = undefined;
   submitted = undefined; proposalWrites = 0; applicationStatus = "Pending";
+  alreadyLinked = false;
   globalThis.fetch = async (input, init) => {
     const url = new URL(input instanceof Request ? input.url : String(input));
-    assert.ok(!init?.method || init.method === "GET" || (submitted && url.pathname === "/rest/v1/rpc/update_gig_application"), "only explicitly mocked submitted-check writes are allowed");
+    const path = url.pathname;
+    const availabilityCheck = path === "/rest/v1/rpc/assert_instagram_username_available";
+    const applicationWrite = ["/rest/v1/rpc/update_gig_application", "/rest/v1/rpc/update_gig_application_account"].includes(path);
+    assert.ok(!init?.method || init.method === "GET" || availabilityCheck || (submitted && applicationWrite), "only mocked application updates may write");
     if (url.origin === "https://www.instagram.com") {
       profileReads++; started?.();
       if (mode === "hold") await new Promise<void>(resolve => { release = resolve; });
@@ -46,7 +51,13 @@ beforeEach(() => {
     if (url.pathname === "/rest/v1/profiles") return json([{ worker_code: "QA-CREATOR", active: true }]);
     if (url.pathname === "/rest/v1/workers") return json([{ id: "QA-CREATOR", active: true }]);
     if (url.pathname === "/rest/v1/gig_applications") return json({ id: applicationId, gig_id: "qa-gig", worker_code: "QA-CREATOR", worker_name: submitted ? encodeWorkerName("QA Creator", { accountSetup: submitted }) : "QA Creator", status: applicationStatus, decided_at: applicationStatus === "Pending" ? null : decisionTime });
-    if (url.pathname === "/rest/v1/rpc/update_gig_application") {
+    if (availabilityCheck) {
+      assert.equal(JSON.parse(String(init?.body)).p_application, applicationId);
+      return alreadyLinked
+        ? Response.json({ code: "P0001", message: INSTAGRAM_USERNAME_ALREADY_LINKED, details: "Private owner information" }, { status: 400 })
+        : json(null);
+    }
+    if (applicationWrite) {
       proposalWrites++;
       const body = JSON.parse(String(init?.body));
       const result = { ...body.p_expected, worker_name: body.p_name };
@@ -205,4 +216,25 @@ test("login restrictions stay unreadable while a confirmed missing profile is se
 test("another creator cannot use an application's preview cache or trigger a provider read", async () => {
   await assert.rejects(previewAccountOwnership({ ...actor, aliases: ["ANOTHER-CREATOR"] }, applicationId, "creator.foreign"), /Application not found/);
   assert.equal(profileReads, 0);
+});
+
+test("a linked username blocks cached previews and direct submissions with a support message", async () => {
+  assert.equal((await previewAccountOwnership(actor, applicationId, "creator.claimed")).state, "found");
+  alreadyLinked = true;
+  const endpoint = "https://app.example.test/api/gig-applications/account-setup";
+  const headers = { authorization: "Bearer test-session", "Content-Type": "application/json" };
+  const context = { params: Promise.resolve({}) };
+  const preview = await GET(new NextRequest(`${endpoint}?applicationId=${applicationId}&handle=%40CREATOR.CLAIMED`, { headers }), context);
+  const submission = await POST(new NextRequest(endpoint, {
+    method: "POST", headers, body: JSON.stringify({ applicationId, handle: " @Creator.Claimed ", profileUrl: "https://www.instagram.com/creator.claimed/" }),
+  }), context);
+  for (const response of [preview, submission]) {
+    assert.equal(response.status, 409);
+    const body = await response.json();
+    assert.equal(body.code, INSTAGRAM_USERNAME_ALREADY_LINKED);
+    assert.match(body.error, /already linked.*contact support@reelencer\.com/);
+    assert.doesNotMatch(JSON.stringify(body), /Private owner information/);
+  }
+  assert.equal(profileReads, 1);
+  assert.equal(proposalWrites, 0);
 });

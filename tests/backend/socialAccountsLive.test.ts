@@ -34,7 +34,7 @@ test('frequent sync history keeps the newest followers under a database row cap 
     } else if (table === 'gigs') {
       rows = [{ id: 'live', title: 'Live gig', company: 'Test', payout: '₹49', payout_type: 'Per 1k Views' }];
     } else {
-      assert.ok(['integration_settings', 'gig_applications', 'social_account_posts'].includes(table), `unexpected table ${table}`);
+      assert.ok(['integration_settings', 'gig_applications', 'social_account_posts', 'social_account_handle_history'].includes(table), `unexpected table ${table}`);
     }
     return new Response(JSON.stringify(rows), { headers: { 'content-type': 'application/json' } });
   };

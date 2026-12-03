@@ -26,7 +26,7 @@ import {
   type RemovedAccountRecord,
   type StoredAccountSetup,
 } from "@/lib/accountSetup";
-import { linkSocialAccount } from "@/lib/api/socialLink";
+import { assertInstagramUsernameAvailable, updateApplicationAccount } from "@/lib/api/socialLink";
 import { ApiError, databaseError } from "@/lib/api/errors";
 import { localRateLimit } from "@/lib/api/rateLimit";
 import {
@@ -70,11 +70,14 @@ export async function loadApplication(id: string) {
   return { sb, row: row as DbRecord, gig: gig as DbRecord };
 }
 
-export async function writeProposal(sb: ReturnType<typeof supabaseAdmin>, actorId: string, row: DbRecord, proposal: ProposalPayload) {
+export async function writeProposal(sb: ReturnType<typeof supabaseAdmin>, actorId: string, row: DbRecord, proposal: ProposalPayload, accountAction?: "check" | "link") {
   const previous = decodeWorkerName(row.worker_name);
   const encoded = encodeWorkerName(previous.workerName, proposal, { workerEmail: previous.workerEmail, workerUserId: previous.workerUserId });
   // Same transactional function as every other application change: it re-checks ownership and that nothing changed.
-  const { data, error } = await sb.rpc("update_gig_application", { p_actor: actorId, p_id: String(row.id), p_expected: row, p_name: encoded, p_status: row.status });
+  const update = { p_actor: actorId, p_id: String(row.id), p_expected: row, p_name: encoded, p_status: row.status };
+  const { data, error } = await (accountAction && proposal.accountSetup
+    ? updateApplicationAccount(sb, update, proposal.accountSetup, accountAction === "link")
+    : sb.rpc("update_gig_application", update));
   databaseError(error);
   return data as DbRecord;
 }
@@ -168,13 +171,14 @@ function unreadablePreview(handle: string, error: unknown): AccountPreview {
  * re-checks never hammer the platform.
  */
 export async function previewAccountOwnership(actor: { userId: string; aliases: string[] }, applicationId: string, rawHandle: string): Promise<AccountPreview> {
-  const { row, gig } = await loadApplication(applicationId);
+  const { sb, row, gig } = await loadApplication(applicationId);
   if (!actor.aliases.includes(String(row.worker_code))) throw new ApiError(404, "Application not found.");
   if (!isContentPostingType(String(gig.gig_type ?? ""))) throw new ApiError(409, "This gig doesn't need an account setup.");
   const platform = accountPlatformFor(String(gig.platform ?? ""));
   if (!canReadBio(platform)) return { state: "manual" };
   const handle = normalizeHandle(rawHandle, platform);
   if (!handle || !platform.handleRule.test(handle)) throw new ApiError(400, "Enter a valid username.", "invalid_input");
+  await assertInstagramUsernameAvailable(sb, applicationId, platform.label, handle);
   // Say so while they type, not only when they send it.
   if (rejectedHandle(decodeWorkerName(row.worker_name).proposal?.rejectedAccounts, handle, platform.label)) throw new ApiError(409, rejectedHandleMessage(handle), "account_rejected");
   const code = accountVerifyCode(String(row.id));
@@ -319,6 +323,7 @@ export async function submitAccountSetup(actor: { userId: string; aliases: strin
   if (firstError) throw new ApiError(400, firstError, "invalid_input");
 
   const handle = normalizeHandle(input.handle, platform);
+  await assertInstagramUsernameAvailable(sb, applicationId, platform.label, handle);
   if (blockedRemovedHandle(decoded.proposal?.removedAccounts, handle, platform.label) || (await isRemovedAndBlocked(sb, platform.label, handle)))
     throw new ApiError(409, removedHandleMessage(handle), "account_removed");
   if (rejectedHandle(decoded.proposal?.rejectedAccounts, handle, platform.label)) throw new ApiError(409, rejectedHandleMessage(handle), "account_rejected");
@@ -341,7 +346,7 @@ export async function submitAccountSetup(actor: { userId: string; aliases: strin
     revision: previous ? previous.revision + (previous.status === "ChangesRequested" ? 1 : 0) : 1,
     submittedAt: now,
   };
-  const data = await writeProposal(sb, actor.userId, row, { ...(decoded.proposal ?? {}), accountSetup: setup });
+  const data = await writeProposal(sb, actor.userId, row, { ...(decoded.proposal ?? {}), accountSetup: setup }, canReadBio(platform) ? "check" : undefined);
   const resubmitted = previous?.status === "ChangesRequested";
   const owned = setup.ownership === "found";
   // One email per milestone: the code found for the first time gets the "verified" email; otherwise a first
@@ -391,14 +396,17 @@ export async function checkAccountOwnership(actor: { userId: string; aliases: st
   // Creators stop checking after review; administrators can refresh evidence without reopening the decision.
   const decided = previous.status === "Verified" || (row.status === "Accepted" && !needsRelink({ status: row.status, proposal: decoded.proposal })) || row.status === "Rejected";
   if (!actor.isAdmin && decided) return { ...toApplication(row), mailStatus: null };
+  const platform = accountPlatformFor(previous.platform || String(gig.platform ?? ""));
+  const checkUsername = !decided && canReadBio(platform);
+  if (checkUsername) await assertInstagramUsernameAvailable(sb, applicationId, platform.label, previous.handle);
   const last = previous.checkedAt ? Date.parse(previous.checkedAt) : 0;
   const providerRetryAt = previous.ownershipRetryAt ? Date.parse(previous.ownershipRetryAt) : 0;
   const wait = Math.max(Number.isFinite(last) ? last + ACCOUNT_REQUEST_LIMITS.recheckSeconds * 1000 : 0, Number.isFinite(providerRetryAt) ? providerRetryAt : 0) - Date.now();
   if (!actor.isAdmin && wait > 0) throw new AccountOwnershipCooldownError(Math.ceil(wait / 1000));
   const verifyCode = previous.verifyCode ?? accountVerifyCode(String(row.id));
-  const setup: StoredAccountSetup = { ...previous, verifyCode, ...(await readOwnership(previous.platform, previous.handle, verifyCode, true)) };
+  const setup: StoredAccountSetup = { ...previous, platform: platform.label, verifyCode, ...(await readOwnership(platform.label, previous.handle, verifyCode, true)) };
   // The write is compare-and-set, so two checks racing can't both see "not found" → "found" and send twice.
-  const data = await writeProposal(sb, actor.userId, row, { ...(decoded.proposal ?? {}), accountSetup: setup });
+  const data = await writeProposal(sb, actor.userId, row, { ...(decoded.proposal ?? {}), accountSetup: setup }, checkUsername ? "check" : undefined);
   const foundNow = !decided && setup.ownership === "found" && previous.ownership !== "found";
   const mailStatus = foundNow ? await notify(sb, data, ownershipConfirmedMail(setup, gig)) : null;
   return { ...toApplication(data), mailStatus };
@@ -498,10 +506,8 @@ export async function approveRelinkedAccount(actor: { userId: string }, applicat
   if (!previous || previous.status !== "Submitted") throw new ApiError(409, previous ? "The creator still has changes to make." : "The creator hasn't linked a new account yet.");
   if (await isRemovedAndBlocked(sb, previous.platform, previous.handle)) throw new ApiError(409, removedHandleMessage(previous.handle), "account_removed");
   const now = new Date().toISOString();
-  const setup: StoredAccountSetup = { ...previous, status: "Verified", reviewedAt: now };
-  const data = await writeProposal(sb, actor.userId, row, { ...(decoded.proposal ?? {}), accountSetup: setup });
-  const linked = await linkSocialAccount(sb, { applicationId: String(row.id), gigId: String(row.gig_id), workerCode: String(row.worker_code), setup, actorId: actor.userId });
-  if (!linked) throw new ApiError(409, "The account was approved but couldn't be linked. Try again from Linked accounts.");
+  const setup: StoredAccountSetup = { ...previous, platform: previous.platform || accountPlatformFor(String(gig.platform ?? "")).label, status: "Verified", reviewedAt: now };
+  const data = await writeProposal(sb, actor.userId, row, { ...(decoded.proposal ?? {}), accountSetup: setup }, "link");
   const company = String(gig.company ?? "").trim() || "the brand";
   const pay = payoutPhrase(String(gig.payout ?? ""), String(gig.payout_type ?? ""));
   const mailStatus = await notify(sb, data, {

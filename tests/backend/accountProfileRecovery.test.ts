@@ -35,6 +35,7 @@ beforeEach(() => {
     }
     assert.equal(url.origin, "https://profile-recovery.example.test", "never contact a real service");
     const table = url.pathname.replace("/rest/v1/", "");
+    if (table === "rpc/assert_instagram_username_available") return json(null);
     if (table === "rpc/social_post_wallet_state") return json({ posts: [], accounts: [] });
     if (table === "linked_social_accounts") {
       if (init?.method === "PATCH") row = { ...row, ...JSON.parse(String(init.body)) };
@@ -51,7 +52,7 @@ beforeEach(() => {
     }
     if (table === "gigs") return json([{ id: "gig", title: "Creator gig", company: "Brand", payout: "₹49", payout_type: "Per post" }]);
     if (table === "social_account_posts") return json([{ id: "post", account_id: accountId, url: "https://www.instagram.com/reel/OLD/", status: "approved", source: "profile", updated_at: "2026-10-01T00:00:00Z", created_at: "2026-10-01T00:00:00Z", views: 1234 }]);
-    if (["gig_applications", "integration_settings", "social_account_snapshots"].includes(table)) return json([]);
+    if (["gig_applications", "integration_settings", "social_account_snapshots", "social_account_handle_history"].includes(table)) return json([]);
     throw new Error(`Unexpected test request: ${url.pathname}`);
   };
 });

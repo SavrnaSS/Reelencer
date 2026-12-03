@@ -15,6 +15,9 @@ export class ProfileNotFoundError extends SocialSyncError {
   constructor(message: string) { super(message, "not_found"); }
 }
 
+/** The saved username now leads to a different platform account: the original was renamed, or the name re-used. */
+export class ProfileIdentityChangedError extends ProfileNotFoundError {}
+
 export function syncInterval(platform: string) {
   return accountPlatformFor(platform).id === "instagram" ? PROFILE_SYNC_INTERVAL_MS : API_SYNC_INTERVAL_MS;
 }

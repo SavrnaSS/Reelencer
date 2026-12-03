@@ -132,6 +132,9 @@ export function validateAccountOwnership(input: AccountOwnershipInput, platform:
   const errors: Partial<Record<keyof AccountOwnershipInput, string>> = {};
   if (all.handle) errors.handle = all.handle;
   if (all.profileUrl) errors.profileUrl = all.profileUrl;
+  else if (platform.id === "instagram" && !all.handle && normalizeHandle(input.profileUrl, platform) !== normalizeHandle(input.handle, platform)) {
+    errors.profileUrl = "The Instagram profile link must match the username.";
+  }
   if (all.notes) errors.notes = all.notes;
   return errors;
 }
@@ -307,6 +310,8 @@ export function isPlatformProfileUrl(value: string, platform: AccountPlatform) {
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
 
 export const ACCOUNT_LIMITS = { password: 256, phone: 30, notes: 600, email: 254, url: 300 } as const;
+export const INSTAGRAM_USERNAME_ALREADY_LINKED = "instagram_username_already_linked";
+export const INSTAGRAM_USERNAME_ALREADY_LINKED_MESSAGE = "This Instagram account is already linked to another Reelencer account.";
 
 /**
  * Field errors for a submission (empty object = valid). Shared so the form and the API agree.

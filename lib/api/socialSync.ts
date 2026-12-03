@@ -7,7 +7,8 @@ import { externalPostId, type SyncState } from "@/lib/socialAnalytics";
 import { BEFORE_LINK_NOTE, reelTracking, trackingStart } from "@/lib/reelTracking";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { resolveSyncConfig, type SyncConfig } from "@/lib/api/integrations";
-import { adaptiveSyncInterval, classifySyncError, ProfileNotFoundError, retryDelayMs, SocialSyncError, storedSyncState, syncPriority, VIEWER_REFRESH_MS } from "@/lib/socialSyncSchedule";
+import { applyRename, comparablePlatformUserId, findRenamedHandle, recheckMissingAccounts, recordPlatformUserId } from "@/lib/api/socialIdentity";
+import { adaptiveSyncInterval, classifySyncError, ProfileIdentityChangedError, ProfileNotFoundError, retryDelayMs, SocialSyncError, storedSyncState, syncPriority, VIEWER_REFRESH_MS } from "@/lib/socialSyncSchedule";
 import { PROFILE_MISSING_CONFIRM_MS, recordMissingProfile } from "@/lib/accountProfileHealth";
 
 // Official API readers share the same durable queue as Instagram's public profile fallback.
@@ -19,6 +20,8 @@ type ExternalPost = { externalId: string; url: string; caption?: string; postedA
 type Fetched = { externalId?: string; followers?: number; following?: number; posts?: number; totalViews?: number; media: ExternalPost[]; note?: string; source?: "api" | "profile"; provider?: SyncState["provider"] };
 
 const TIMEOUT_MS = 8000;
+/** How often an access-limited Instagram account is checked for a rename through one of its reels. */
+const IDENTITY_PROBE_MS = 6 * 60 * 60_000;
 
 class SyncError extends Error {}
 
@@ -264,6 +267,13 @@ async function performSyncAccount(sb: Sb, account: Row, configOverride?: SyncCon
     const lastSynced = Date.parse(String(account.last_synced_at ?? ""));
     const refreshInteractions = !Number.isFinite(lastSynced) || Math.floor(lastSynced / 1_800_000) !== Math.floor(now.getTime() / 1_800_000);
     const fetched = await provider.fetch(String(account.handle), config, tracked.map((post) => String(post.url ?? "")), windowStart, { refreshInteractions });
+    // The saved username must still lead to the account that was linked. If it now belongs to someone else, none
+    // of their numbers are saved here; the failure path looks for the linked account under its new name.
+    const knownId = String(account.platform_user_id ?? "");
+    const readId = comparablePlatformUserId(String(account.platform), fetched.provider, fetched.externalId);
+    if (knownId && readId && readId !== knownId) {
+      throw new ProfileIdentityChangedError(`@${String(account.handle)} now belongs to a different ${accountPlatformFor(String(account.platform)).label} account. Looking for the linked account under its new username.`);
+    }
     const source = fetched.source ?? "api";
     const lastApi = previous?.source === source ? previous : null;
     const byCanonical = new Map<string, Row>();
@@ -369,6 +379,11 @@ async function performSyncAccount(sb: Sb, account: Row, configOverride?: SyncCon
       );
     }
 
+    // First reading of the account's permanent ID: from now on a rename can't lose it.
+    if (!knownId && readId && "platform_user_id" in account && account.sync_lock_token) {
+      await recordPlatformUserId(sb, id, readId, String(account.sync_lock_token));
+    }
+
     const finished = Date.now();
     const values = { sync_status: "ok", last_synced_at: new Date(finished).toISOString(), sync_error: "", sync_error_code: "", sync_failures: 0,
       // Recently approved reels and a new creator's first reel are checked most often; a reel just discovered here
@@ -384,11 +399,22 @@ async function performSyncAccount(sb: Sb, account: Row, configOverride?: SyncCon
     for (const secret of [config.youtubeApiKey, config.metaAccessToken]) if (secret) message = message.replaceAll(secret, "[redacted]");
     message = message.slice(0, 300);
     const code = classifySyncError(error);
+    // A profile that disappeared, or an access-limited one not checked for six hours, may simply have a new name.
+    const tracksIdentity = "platform_user_id" in account;
+    const probeDue = accountPlatformFor(String(account.platform)).id === "instagram" && code === "login_required"
+      && Date.now() - (Date.parse(String(account.identity_checked_at ?? "")) || 0) >= IDENTITY_PROBE_MS;
+    if (tracksIdentity && (error instanceof ProfileNotFoundError || probeDue)) {
+      try {
+        const found = await findRenamedHandle(sb, account, config, { maxReels: error instanceof ProfileNotFoundError ? 3 : 1 });
+        if (found) return storedSyncState(await applyRename(sb, account, found, "sync", { lockToken: String(account.sync_lock_token) }));
+      } catch { /* Not resolved this time: the usual failure handling below applies and retries later. */ }
+    }
     const failures = Math.max(0, Number(account.sync_failures) || 0) + 1;
     const health = error instanceof ProfileNotFoundError && "profile_health" in account ? recordMissingProfile(account.profile_health) : null;
     const values = { sync_status: "error", sync_error: message, sync_error_code: code, sync_failures: failures,
       next_sync_at: new Date(Date.now() + retryDelayMs(code, failures, id, error instanceof SocialSyncError ? error.retryAfterMs : 0)).toISOString(),
-      sync_locked_until: null, sync_lock_token: null };
+      sync_locked_until: null, sync_lock_token: null,
+      ...(tracksIdentity && (error instanceof ProfileNotFoundError || probeDue) ? { identity_checked_at: new Date().toISOString() } : {}) };
     if (health) Object.assign(values, {
       profile_health: health,
       ...(health.status === "missing" ? { status: "unlinked", next_sync_at: null, updated_at: new Date().toISOString() }
@@ -455,6 +481,8 @@ export async function runScheduledSocialSync(sb: Sb = supabaseAdmin(), configOve
     synced += results.filter(result => result.status === "fulfilled" && result.value.status === "ok").length;
     failed += results.filter(result => result.status === "rejected" || result.value.status === "error").length;
   }
+  // Spare time looks for one missing profile under a new username.
+  if (Date.now() + 15_000 < started + budgetMs) await recheckMissingAccounts(sb, config, 1).catch(() => undefined);
   const { error: finishError } = await sb.from("social_sync_scheduler_state").upsert({ id: true, last_finished_at: new Date().toISOString(), processed, synced, failed });
   databaseError(finishError);
   return { processed, synced, failed, durationMs: Date.now() - started };

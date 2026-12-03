@@ -11,10 +11,10 @@ const admin = '33333333-3333-4333-8333-333333333333';
 let batch: string;
 let workId: string;
 
-async function liveAccount(code: string, name: string) {
+async function liveAccount(code: string, name: string, platform = 'Instagram') {
   await db.query("insert into public.gigs(id,title,company,workload,payout) values($1,'Live stats','Test','Reels','49')", [name]);
   const application = await scalar<string>("insert into public.gig_applications(gig_id,worker_code,status) values($1,$2,'Accepted') returning id as value", [name, code]);
-  return scalar<string>("insert into public.linked_social_accounts(application_id,gig_id,worker_code,platform,handle) values($1,$2,$3,'Instagram','livecreator') returning id as value", [application, name, code]);
+  return scalar<string>("insert into public.linked_social_accounts(application_id,gig_id,worker_code,platform,handle) values($1,$2,$3,$4,'livecreator') returning id as value", [application, name, code, platform]);
 }
 
 before(async () => {
@@ -74,7 +74,7 @@ test('live notifications resolve worker aliases and inform both owners on reassi
   await db.query("update public.workers set id='LIVE-LEGACY-CODE' where user_id=$1", [aliasUser]);
   for (const [i, code] of [aliasUser, 'LIVE-LEGACY-CODE'].entries()) {
     await db.exec('truncate realtime.messages');
-    const account = await liveAccount(code, `live-alias-${i}`);
+    const account = await liveAccount(code, `live-alias-${i}`, 'YouTube');
     assert.equal(await scalar<string>("select topic as value from realtime.messages where topic not like 'admin:%'"), `social-accounts:${aliasUser}`);
     await db.query('update public.linked_social_accounts set worker_code=$2 where id=$1', [account, other]);
     const messages = await db.query<{ topic: string }>("select topic from realtime.messages where topic not like 'admin:%'");

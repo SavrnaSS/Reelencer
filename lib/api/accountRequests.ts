@@ -17,6 +17,7 @@ import { accountPlatformFor, normalizeHandle, payoutPhrase, validateAccountOwner
 import { ApiError, databaseError } from "@/lib/api/errors";
 import { decodeWorkerName, resolveNotificationContext, sendLifecycleNotification, type MailStatus } from "@/lib/api/gigApplications";
 import { readInstagramAccountOwnership } from "@/lib/api/accountOwnershipReader";
+import { assertInstagramUsernameAvailable } from "@/lib/api/socialLink";
 import { emailBaseUrl } from "@/lib/email/send";
 import { decryptSecretText } from "@/lib/secretCrypto";
 import { formatCompact } from "@/lib/socialAnalytics";
@@ -255,7 +256,8 @@ function validate(input: AccountOwnershipInput, platformName: string) {
 }
 
 /** Hard blocks before anything is saved: already linked, already requested, or already turned down. */
-async function assertAvailable(sb: Sb, input: { platformName: string; handle: string; handleKey: string; workerCodes: string[]; exceptId?: string }) {
+async function assertAvailable(sb: Sb, input: { applicationId: string; platformName: string; handle: string; handleKey: string; workerCodes: string[]; exceptId?: string }) {
+  await assertInstagramUsernameAvailable(sb, input.applicationId, input.platformName, input.handle);
   const id = platformId(input.platformName);
   const [linked, requested] = await Promise.all([
     sb.from("linked_social_accounts").select("platform,status").ilike("handle", ilikeExact(input.handle)).limit(20),
@@ -285,7 +287,7 @@ export async function submitAccountRequest(actor: { aliases: string[] }, input: 
   if (state.limits.openUsed >= ACCOUNT_REQUEST_LIMITS.open) throw new ApiError(429, `You have ${state.limits.openUsed} accounts waiting for review. Add more once the team has checked them.`);
   if (state.limits.used >= ACCOUNT_REQUEST_LIMITS.total) throw new ApiError(409, `You've reached the limit of ${ACCOUNT_REQUEST_LIMITS.total} accounts.`);
   if (!gig || gig.slotsLeft <= 0) throw new ApiError(409, `This gig allows up to ${ACCOUNT_REQUEST_LIMITS.perGig} accounts per creator.`);
-  await assertAvailable(sb, { platformName: String(source.platform), handle, handleKey, workerCodes: actor.aliases });
+  await assertAvailable(sb, { applicationId: String(source.application_id), platformName: String(source.platform), handle, handleKey, workerCodes: actor.aliases });
 
   const profileUrl = input.profileUrl.trim();
   const { data: created, error: insertError } = await sb
@@ -328,7 +330,7 @@ export async function resubmitAccountRequest(actor: { aliases: string[] }, id: s
   const current = await requireOwnRequest(sb, id, actor.aliases);
   if (current.status !== "changes_requested") throw new ApiError(409, "Only requests that need changes can be edited.");
   const { handle, handleKey } = validate(input, String(current.platform));
-  if (handleKey !== String(current.handle_key)) await assertAvailable(sb, { platformName: String(current.platform), handle, handleKey, workerCodes: actor.aliases, exceptId: id });
+  if (handleKey !== String(current.handle_key)) await assertAvailable(sb, { applicationId: String(current.application_id), platformName: String(current.platform), handle, handleKey, workerCodes: actor.aliases, exceptId: id });
   const { data, error } = await sb
     .from("social_account_requests")
     .update({
@@ -451,52 +453,39 @@ export async function reviewAccountRequest(actorId: string, id: string, decision
   if (decision === "changes" && !cleanNote) throw new ApiError(400, "Tell the creator what to change.", "invalid_input");
   if (decision === "reject" && !cleanNote) throw new ApiError(400, "Add a short reason for the creator.", "invalid_input");
   const now = new Date().toISOString();
-  let linkedAccountId: string | undefined;
+  let reviewed: Row;
 
   if (decision === "approve") {
     if (Array.isArray(current.checks) && current.checks.some((check: RequestCheck) => check.id === "profile" && check.status === "fail")) throw new ApiError(409, "This profile could not be found. Ask the creator to correct it and run the checks again before linking it.");
-    // Re-run the duplicate check right before linking: another approval may have landed since the queue loaded.
-    const { data: linked, error: linkedError } = await sb.from("linked_social_accounts").select("id,platform,status").ilike("handle", ilikeExact(String(current.handle))).limit(20);
-    databaseError(linkedError);
-    if ((linked ?? []).some((a) => platformId(a.platform) === platformId(current.platform) && a.status !== "unlinked")) {
-      throw new ApiError(409, "This account is already linked on Reelencer. Reject the request instead.", "conflict");
+    const platform = platformId(current.platform);
+    if (platform !== "instagram") {
+      const { data: linked, error } = await sb.from("linked_social_accounts").select("platform,status,request_key").ilike("handle", ilikeExact(String(current.handle))).limit(20);
+      databaseError(error);
+      if ((linked ?? []).some((a) => platformId(a.platform) === platform && a.status !== "unlinked" && a.request_key !== id)) {
+        throw new ApiError(409, "This account is already linked on Reelencer. Reject the request instead.", "conflict");
+      }
     }
-    const { error: upsertError } = await sb.from("linked_social_accounts").upsert(
-      {
-        application_id: String(current.application_id),
-        gig_id: String(current.gig_id),
-        worker_code: String(current.worker_code),
-        platform: String(current.platform),
-        handle: String(current.handle),
-        profile_url: String(current.profile_url),
-        linked_by: actorId,
-        request_key: id,
-        updated_at: now,
-      },
-      { onConflict: "application_id,request_key", ignoreDuplicates: true },
-    );
-    databaseError(upsertError);
-    const { data: account, error: accountError } = await sb.from("linked_social_accounts").select("id").eq("application_id", String(current.application_id)).eq("request_key", id).single();
-    databaseError(accountError);
-    if (!account) throw new ApiError(500, "The account couldn't be linked. Try again.");
-    linkedAccountId = String(account.id);
+    const { data, error } = await sb.rpc("approve_social_account_request", { p_actor: actorId, p_id: id, p_expected: current, p_note: cleanNote });
+    databaseError(error);
+    reviewed = data as Row;
+  } else {
+    const status = decision === "changes" ? "changes_requested" : "rejected";
+    const { data, error } = await sb
+      .from("social_account_requests")
+      .update({ status, review_note: cleanNote, reviewed_by: actorId, reviewed_at: now, updated_at: now })
+      .eq("id", id)
+      .eq("status", String(current.status))
+      .select("*")
+      .maybeSingle();
+    databaseError(error);
+    if (!data) throw new ApiError(409, "This request changed while you were reviewing it. Refresh and try again.");
+    await sb.from("audit_events").insert({ actor_id: actorId, action: `account_request_${status}`, resource_id: id }).then(() => undefined, () => undefined);
+    reviewed = data as Row;
   }
 
-  const status: AccountRequestStatus = decision === "approve" ? "approved" : decision === "changes" ? "changes_requested" : "rejected";
-  const { data, error } = await sb
-    .from("social_account_requests")
-    .update({ status, review_note: cleanNote, reviewed_by: actorId, reviewed_at: now, updated_at: now, ...(linkedAccountId ? { linked_account_id: linkedAccountId } : {}) })
-    .eq("id", id)
-    .eq("status", String(current.status))
-    .select("*")
-    .maybeSingle();
-  databaseError(error);
-  if (!data) throw new ApiError(409, "This request changed while you were reviewing it. Refresh and try again.");
-  await sb.from("audit_events").insert({ actor_id: actorId, action: `account_request_${status}`, resource_id: id }).then(() => undefined, () => undefined);
-
-  const mailStatus = await notifyCreator(sb, data as Row, status, cleanNote);
-  const gigs = await gigsById(sb, [String(data.gig_id)]);
-  return { request: toView(data as Row, gigs.get(String(data.gig_id))), mailStatus };
+  const mailStatus = await notifyCreator(sb, reviewed, reviewed.status as AccountRequestStatus, cleanNote);
+  const gigs = await gigsById(sb, [String(reviewed.gig_id)]);
+  return { request: toView(reviewed, gigs.get(String(reviewed.gig_id))), mailStatus };
 }
 
 async function notifyCreator(sb: Sb, r: Row, status: AccountRequestStatus, note: string): Promise<MailStatus> {

@@ -1,7 +1,7 @@
 import "server-only";
 import { readAccountPayoutPlan, readPayoutBasis } from "@/lib/payoutPlans";
 import { readCpmAdjustment, type CpmReason } from "@/lib/cpmAdjustments";
-import { accountPlatformFor, isPlatformProfileUrl, readStoredAccountSetup } from "@/lib/accountSetup";
+import { accountPlatformFor, INSTAGRAM_USERNAME_ALREADY_LINKED, isPlatformProfileUrl, readStoredAccountSetup } from "@/lib/accountSetup";
 import { ApiError, databaseError } from "@/lib/api/errors";
 import { decodeWorkerName, resolveNotificationContext, sendLifecycleNotification, type MailStatus } from "@/lib/api/gigApplications";
 import { emailBaseUrl } from "@/lib/email/send";
@@ -12,7 +12,7 @@ import { linkSocialAccount } from "@/lib/api/socialLink";
 import { openRequestCount } from "@/lib/api/accountRequests";
 import { relinkReviewCount } from "@/lib/api/accountRelink";
 import { fetchInstagramReel, type ProfilePost } from "@/lib/api/instagramProfile";
-import { canonicalInstagramReelUrl, externalPostId, STALE_AFTER_DAYS, SYNC_COOLDOWN_MINUTES, SYNC_STALE_HOURS, type LinkedSocialAccount, type SyncState, type SocialAccountStatus, type SocialPost, type SocialPostStatus, type SocialSnapshot } from "@/lib/socialAnalytics";
+import { canonicalInstagramReelUrl, readPreviousHandles, externalPostId, STALE_AFTER_DAYS, SYNC_COOLDOWN_MINUTES, SYNC_STALE_HOURS, type LinkedSocialAccount, type SyncState, type SocialAccountStatus, type SocialPost, type SocialPostStatus, type SocialSnapshot } from "@/lib/socialAnalytics";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { readProfileHealth } from "@/lib/accountProfileHealth";
 import { countedReels, reelTracking, trackingStartLabel } from "@/lib/reelTracking";
@@ -105,7 +105,11 @@ async function linkMissing(sb: Sb, aliases: string[]) {
   for (const item of verified) {
     if (have.has(String(item.row.id)) || !item.setup) continue;
     if (removed.has(`${String(item.row.gig_id)}|${item.setup.handle.trim().replace(/^@+/, "").toLowerCase()}`)) continue;
-    await linkSocialAccount(sb, { applicationId: String(item.row.id), gigId: String(item.row.gig_id), workerCode: String(item.row.worker_code), setup: item.setup });
+    try {
+      await linkSocialAccount(sb, { applicationId: String(item.row.id), gigId: String(item.row.gig_id), workerCode: String(item.row.worker_code), setup: item.setup });
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.code !== INSTAGRAM_USERNAME_ALREADY_LINKED) throw error;
+    }
   }
 }
 
@@ -215,7 +219,16 @@ async function hydrate(sb: Sb, rows: Row[], audience: Audience): Promise<LinkedS
     databaseError(error);
     return (data ?? []) as Row[];
   };
-  const [snapshots, posts, gigs] = await Promise.all([inBatches(ids, loadSnapshots), inBatches(ids, loadPosts), inBatches(gigIds, loadGigs)]);
+  // Rename history is optional: before its migration is applied, accounts simply have none.
+  const loadRenames = async (chunk: string[]) => {
+    const { data, error } = await sb.from("social_account_handle_history").select("account_id,old_handle,changed_at,detected_by")
+      .in("account_id", chunk).order("changed_at", { ascending: false }).limit(2000);
+    if (error && ["PGRST205", "42P01", "42703"].includes(error.code ?? "")) return [];
+    databaseError(error);
+    return (data ?? []) as Row[];
+  };
+  const [snapshots, posts, gigs, renames] = await Promise.all([inBatches(ids, loadSnapshots), inBatches(ids, loadPosts), inBatches(gigIds, loadGigs), inBatches(ids, loadRenames)]);
+  const renamesByAccount = groupBy(renames, row => String(row.account_id));
   const wallet = await walletState(sb, ids, posts);
   const postWallet = new Map<string, Row>(wallet.posts.map((state: Row) => [String(state.postId), state]));
   const accountWallet = new Map<string, Row>(wallet.accounts.map((state: Row) => [String(state.accountId), state]));
@@ -243,6 +256,10 @@ async function hydrate(sb: Sb, rows: Row[], audience: Audience): Promise<LinkedS
       payoutType: str(gig?.payout_type),
       ...(accountWallet.has(String(r.id)) ? { walletCredits: readSocialAccountWalletCredits({ amountINR: accountWallet.get(String(r.id))?.creditedINR, reels: accountWallet.get(String(r.id))?.creditedReels }) } : {}),
       ...(() => { const payoutPlan = readAccountPayoutPlan(accountWallet.get(String(r.id))?.payoutPlan); return payoutPlan ? { payoutPlan } : {}; })(),
+      ...(() => {
+        const previousHandles = readPreviousHandles((renamesByAccount.get(String(r.id)) ?? []).map((h) => ({ handle: h.old_handle, changedAt: h.changed_at, detectedBy: h.detected_by })));
+        return previousHandles ? { previousHandles } : {};
+      })(),
       sync: toSync(r, config),
       snapshots: [...(snapshotsByAccount.get(String(r.id)) ?? [])].reverse().map(toSnapshot),
       posts: (() => {

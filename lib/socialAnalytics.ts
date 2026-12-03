@@ -175,7 +175,25 @@ export type LinkedSocialAccount = {
   walletCredits?: SocialAccountWalletCredits;
   /** The creator's custom payout plan on this account, for reels that haven't started earning. */
   payoutPlan?: import("./payoutPlans").AccountPayoutPlan;
+  /** Earlier usernames of this same account, newest first: the link follows the account through renames. */
+  previousHandles?: PreviousHandle[];
 };
+
+export type PreviousHandle = { handle: string; changedAt: string; detectedBy: "sync" | "recovery" | "admin" };
+
+/** Allowlist stored rename history before it reaches the browser or its cache. */
+export function readPreviousHandles(raw: unknown): PreviousHandle[] | undefined {
+  if (!Array.isArray(raw)) return undefined;
+  const list = raw.flatMap((item) => {
+    if (!item || typeof item !== "object") return [];
+    const v = item as Record<string, unknown>;
+    const handle = typeof v.handle === "string" ? v.handle.trim().slice(0, 120) : "";
+    const changedAt = typeof v.changedAt === "string" && Number.isFinite(Date.parse(v.changedAt)) ? v.changedAt : "";
+    const detectedBy = ["sync", "recovery", "admin"].includes(String(v.detectedBy)) ? v.detectedBy as PreviousHandle["detectedBy"] : null;
+    return handle && changedAt && detectedBy ? [{ handle, changedAt, detectedBy }] : [];
+  }).slice(0, 10);
+  return list.length ? list : undefined;
+}
 
 export type SnapshotMetric = "followers" | "following" | "reach" | "impressions" | "profileViews" | "engagements" | "linkClicks" | "posts";
 

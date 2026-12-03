@@ -1,4 +1,6 @@
 import { MIN_PAYOUT_REQUEST_INR } from "@/lib/payoutPolicy";
+import { INSTAGRAM_USERNAME_ALREADY_LINKED, INSTAGRAM_USERNAME_ALREADY_LINKED_MESSAGE } from "@/lib/accountSetup";
+import { LEGAL } from "@/lib/legal";
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public code = "request_failed") {
@@ -20,8 +22,11 @@ export function databaseError(error: { code?: string; message?: string } | null)
       not_found: [404, "Record not found."],
       forbidden: [403, "Access denied."],
       invalid_transition: [409, "The record has changed or this action is no longer available."],
+      [INSTAGRAM_USERNAME_ALREADY_LINKED]: [409, `${INSTAGRAM_USERNAME_ALREADY_LINKED_MESSAGE} If you think this is a mistake, contact ${LEGAL.email}.`],
       profile_already_linked: [409, "This profile is already linked to another account. Ask the team to review it."],
       profile_account_limit: [409, "An account slot is needed before this profile can be linked again. Ask the team to review your linked accounts."],
+      identity_mismatch: [409, "That username belongs to a different account from the one originally linked."],
+      lease_expired: [409, "This account is being refreshed. Try again in a moment."],
       active_batch: [409, "A payout is in progress. Your payout details can be changed once it's finished."],
       weekly_limit: [429, "You can withdraw manually once every 7 days. Anything left is also withdrawn automatically each month."],
       kyc_required: [400, "One-time identity verification (KYC) is required for this."],

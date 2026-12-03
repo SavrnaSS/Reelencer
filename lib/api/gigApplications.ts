@@ -2,7 +2,7 @@ import "server-only";
 import { findGigHref } from "@/lib/routes";
 import { isContentPostingType, readStoredAccountSetup, redactProposal, type RemovedAccountRecord, type StoredAccountSetup } from "@/lib/accountSetup";
 import { ApiError, databaseError } from "@/lib/api/errors";
-import { linkSocialAccount } from "@/lib/api/socialLink";
+import { updateApplicationAccount } from "@/lib/api/socialLink";
 import { firstName, renderBrandEmail, type EmailIllustration, type EmailTone } from "@/lib/email/brandEmail";
 import { emailBaseUrl, sendEmail, type EmailCategory } from "@/lib/email/send";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
@@ -334,55 +334,54 @@ export async function applyApplicationUpdate(actor: ApplicationActor, id: string
     .maybeSingle();
   databaseError(previousError);
   if (!prevRow || (!actor.isAdmin && !actor.aliases.includes(String(prevRow.worker_code)))) throw new ApiError(404, "Application not found.");
+  const prevDecoded = decodeWorkerName(prevRow.worker_name);
+  const prevProposal = prevDecoded.proposal ?? {};
+  const storedSetup = readStoredAccountSetup(prevProposal.accountSetup);
   if (!actor.isAdmin) {
-    const previous = decodeWorkerName(prevRow.worker_name);
-    if (updates.proposal?.groupJoinedConfirmed !== true || !previous.proposal?.whatsappLink) throw new ApiError(403, "Only the recruiter can review applications.");
-    updates = { status: prevRow.status, decidedAt: prevRow.decided_at, workerName: previous.workerName, proposal: { ...previous.proposal, groupJoinedConfirmed: true, groupJoinedConfirmedAt: new Date().toISOString() } };
+    if (updates.proposal?.groupJoinedConfirmed !== true || !prevProposal.whatsappLink) throw new ApiError(403, "Only the recruiter can review applications.");
+    updates = { status: prevRow.status, decidedAt: prevRow.decided_at, workerName: prevDecoded.workerName, proposal: { ...prevProposal, groupJoinedConfirmed: true, groupJoinedConfirmedAt: new Date().toISOString() } };
   } else if (updates.status && !["Applied", "Pending", "Accepted", "Rejected"].includes(updates.status)) throw new ApiError(400, "Invalid application status.");
   if (actor.isAdmin && updates.proposal) {
     // The account setup (and its encrypted password) is only changed through its own endpoint. Browsers only ever
     // see a redacted copy, so whatever they send back is replaced by the stored record.
-    const storedSetup = readStoredAccountSetup(decodeWorkerName(prevRow.worker_name).proposal?.accountSetup);
     const proposal: ProposalPayload = { ...updates.proposal };
     delete proposal.accountSetup;
     // Removal records are server-owned too: keep the stored list, whatever the browser sent back.
-    const storedRemoved = decodeWorkerName(prevRow.worker_name).proposal?.removedAccounts;
     delete proposal.removedAccounts;
-    if (storedRemoved?.length) proposal.removedAccounts = storedRemoved;
-    const storedReminder = decodeWorkerName(prevRow.worker_name).proposal?.relinkRemindedAt;
+    if (prevProposal.removedAccounts?.length) proposal.removedAccounts = prevProposal.removedAccounts;
     delete proposal.relinkRemindedAt;
-    if (storedReminder) proposal.relinkRemindedAt = storedReminder;
-    const storedRejected = decodeWorkerName(prevRow.worker_name).proposal?.rejectedAccounts;
+    if (prevProposal.relinkRemindedAt) proposal.relinkRemindedAt = prevProposal.relinkRemindedAt;
     delete proposal.rejectedAccounts;
-    if (storedRejected?.length) proposal.rejectedAccounts = storedRejected;
-    if (updates.status === "Accepted" && prevRow.status !== "Accepted") {
-      const { data: gig, error: gigError } = await sb.from("gigs").select("gig_type").eq("id", String(prevRow.gig_id)).maybeSingle();
-      databaseError(gigError);
-      if (isContentPostingType(String(gig?.gig_type ?? ""))) {
-        if (!storedSetup) throw new ApiError(409, "This creator hasn't submitted their account yet, so it can't be approved.", "account_setup_required");
-        // Approving a Content Posting application is the account check passing.
-        updates = { ...updates, proposal: { ...proposal, accountSetup: { ...storedSetup, status: "Verified", reviewedAt: new Date().toISOString() } } };
-      } else if (storedSetup) updates = { ...updates, proposal: { ...proposal, accountSetup: storedSetup } };
-      else updates = { ...updates, proposal };
-    } else updates = { ...updates, proposal: storedSetup ? { ...proposal, accountSetup: storedSetup } : proposal };
+    if (prevProposal.rejectedAccounts?.length) proposal.rejectedAccounts = prevProposal.rejectedAccounts;
+    updates = { ...updates, proposal: storedSetup ? { ...proposal, accountSetup: storedSetup } : proposal };
+  }
+  let accountToLink: StoredAccountSetup | undefined;
+  if (actor.isAdmin && updates.status === "Accepted" && prevRow.status !== "Accepted") {
+    const { data: gig, error: gigError } = await sb.from("gigs").select("gig_type,platform").eq("id", String(prevRow.gig_id)).maybeSingle();
+    databaseError(gigError);
+    if (isContentPostingType(String(gig?.gig_type ?? ""))) {
+      if (!storedSetup) throw new ApiError(409, "This creator hasn't submitted their account yet, so it can't be approved.", "account_setup_required");
+      accountToLink = { ...storedSetup, platform: storedSetup.platform || String(gig?.platform ?? ""), status: "Verified", reviewedAt: new Date().toISOString() };
+      updates = { ...updates, proposal: { ...(updates.proposal ?? prevProposal), accountSetup: accountToLink } };
+    }
   }
   const shouldEncodeWorkerName = Object.prototype.hasOwnProperty.call(updates, "workerName") || Object.prototype.hasOwnProperty.call(updates, "proposal");
-  const prevDecodedForEncode = decodeWorkerName(prevRow?.worker_name);
   const encodedWorkerName = shouldEncodeWorkerName
-    ? encodeWorkerName(updates.workerName, updates.proposal ?? null, {
-        workerEmail: updates.workerEmail ?? prevDecodedForEncode.workerEmail,
-        workerUserId: updates.workerUserId ?? prevDecodedForEncode.workerUserId,
+    ? encodeWorkerName(updates.workerName ?? prevDecoded.workerName, updates.proposal ?? null, {
+        workerEmail: updates.workerEmail ?? prevDecoded.workerEmail,
+        workerUserId: updates.workerUserId ?? prevDecoded.workerUserId,
       })
     : undefined;
-  const { data, error } = await sb.rpc("update_gig_application", {
+  const update = {
     p_actor: actor.userId, p_id: id, p_expected: prevRow,
     p_name: encodedWorkerName ?? prevRow.worker_name, p_status: updates.status ?? prevRow.status,
-  });
+  };
+  const { data, error } = await (accountToLink
+    ? updateApplicationAccount(sb, update, accountToLink, true)
+    : sb.rpc("update_gig_application", update));
   databaseError(error);
   const nextDecoded = decodeWorkerName(data.worker_name);
-  const prevDecoded = decodeWorkerName(prevRow?.worker_name);
   const nextProposal = nextDecoded.proposal ?? {};
-  const prevProposal = prevDecoded.proposal ?? {};
   const nextStatus = String(data.status ?? "");
   const prevStatus = String(prevRow?.status ?? "");
   const explicitNotificationMode = String(updates.notificationMode ?? "").trim();
@@ -390,16 +389,7 @@ export async function applyApplicationUpdate(actor: ApplicationActor, id: string
   const whatsappLinkAdded = !!nextProposal.whatsappLink?.trim() && nextProposal.whatsappLink !== prevProposal.whatsappLink;
   const onboardingChanged = !!nextProposal.onboardingSteps?.trim() && nextProposal.onboardingSteps !== prevProposal.onboardingSteps;
   const groupConfirmedNow = !!nextProposal.groupJoinedConfirmed && !prevProposal.groupJoinedConfirmed;
-  // Content Posting: approval verified the creator's account, so link it to their profile for the analytics view.
   const verifiedSetup = readStoredAccountSetup(nextProposal.accountSetup);
-  if (nextStatus === "Accepted" && verifiedSetup?.status === "Verified") {
-    try {
-      await linkSocialAccount(sb, { applicationId: String(data.id), gigId: String(data.gig_id), workerCode: String(data.worker_code), setup: verifiedSetup, actorId: actor.userId });
-    } catch (error) {
-      // The creator's dashboard re-links on its next load, so a hiccup here is recoverable.
-      console.error(JSON.stringify({ event: "social_link_failed", applicationId: String(data.id), message: error instanceof Error ? error.message : "unknown" }));
-    }
-  }
   const recruiterNoteChanged =
     nextProposal.adminNote !== prevProposal.adminNote || nextProposal.adminExplanation !== prevProposal.adminExplanation;
 
