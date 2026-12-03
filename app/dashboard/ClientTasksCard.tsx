@@ -219,11 +219,11 @@ export default function ClientTasksCard({ applicationId, gig, ownEmail, groupLin
             { title: "They sign up", body: `With their own email on ${gig.company}` },
             { title: "Send their email here", body: pay ? `${pay} after the team checks it` : "Paid after the team checks it" },
           ].map((step, index) => (
-            <li key={step.title} className="flex items-center gap-2.5 rounded-lg bg-white/80 px-2.5 py-2 ring-1 ring-[#e3ece5]">
-              <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-[999px] bg-[#1f2b24] text-[11.5px] font-bold text-white">{index + 1}</span>
+            <li key={step.title} className="flex items-start gap-2.5 rounded-lg bg-white/80 px-2.5 py-2 ring-1 ring-[#e3ece5]">
+              <span className="mt-px flex h-6 w-6 shrink-0 items-center justify-center rounded-[999px] bg-[#1f2b24] text-[11.5px] font-bold text-white">{index + 1}</span>
               <span className="min-w-0 leading-tight">
                 <span className="block text-[12.5px] font-semibold text-[#1a201c]">{step.title}</span>
-                <span className="block truncate text-[11.5px] text-[#6b746e]">{step.body}</span>
+                <span className="mt-0.5 block text-[11.5px] leading-4 text-[#6b746e] [overflow-wrap:anywhere]">{step.body}</span>
               </span>
             </li>
           ))}
