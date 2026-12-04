@@ -8,6 +8,8 @@ import {
 } from "@/lib/clientTasks";
 import { Button, Icon as UiIcon, Skeleton, cx, formatMoney, formatRelative as relativeTime } from "./dashboardUi";
 import { WhatsAppGlyph } from "./WhatsAppGroupInvite";
+import ClientGuidePanel from "./ClientGuidePanel";
+import { parseClientGuide } from "@/lib/clientGuide";
 
 // The creator's side of client tasks: after approval on a Project gig paid per task, they find clients using the
 // guide shared in the onboarding WhatsApp group, send each client's email here, and get paid per verified client.
@@ -39,13 +41,15 @@ const formatRelative = (value?: string) => {
 };
 const Spinner = () => <span className="h-3.5 w-3.5 animate-spin rounded-[999px] border-2 border-white/40 border-t-white" aria-hidden="true" />;
 
-export default function ClientTasksCard({ applicationId, gig, ownEmail, groupLink, groupJoined, onSummary }: {
+export default function ClientTasksCard({ applicationId, gig, ownEmail, groupLink, groupJoined, guideText, onSummary }: {
   applicationId: string;
   gig: { title: string; company: string };
   ownEmail?: string | null;
   /** The onboarding WhatsApp group, where the hiring team shares how to find and approach clients. */
   groupLink?: string | null;
   groupJoined?: boolean;
+  /** The gig's client guide as the team wrote it (how to find clients, what to say); shown when set. */
+  guideText?: string | null;
   /** Lets the gig page show real progress in its next steps. */
   onSummary?: (summary: ClientTaskSummary, rateINR: number | null) => void;
 }) {
@@ -183,6 +187,7 @@ export default function ClientTasksCard({ applicationId, gig, ownEmail, groupLin
   const decided = (data?.summary.approved ?? 0) + (data?.summary.rejected ?? 0);
   const acceptance = decided >= 3 ? Math.round(((data?.summary.approved ?? 0) / decided) * 100) : null;
   const link = groupLink && /^https:\/\/\S+$/i.test(groupLink) ? groupLink : null;
+  const guide = useMemo(() => (guideText ? parseClientGuide(guideText) : null), [guideText]);
 
   return (
     <section id={CLIENT_TASKS_ANCHOR} tabIndex={-1} aria-labelledby={`${uid}-title`} className="@container scroll-mt-24 overflow-hidden rounded-2xl border border-[#dfe3de] bg-white shadow-[0_1px_2px_rgba(26,32,28,0.04)] outline-none">
@@ -215,7 +220,7 @@ export default function ClientTasksCard({ applicationId, gig, ownEmail, groupLin
         {/* The three steps, always visible and short: a straight line on wide screens, a tight list on phones. */}
         <ol className="mt-3.5 grid gap-1.5 @xl:grid-cols-3 @xl:gap-2">
           {[
-            { title: "Find a client", body: "Use the guide in the WhatsApp group" },
+            { title: "Find a client", body: guide ? "Follow the guide below" : "Use the guide in the WhatsApp group" },
             { title: "They sign up", body: `With their own email on ${gig.company}` },
             { title: "Send their email here", body: pay ? `${pay} after the team checks it` : "Paid after the team checks it" },
           ].map((step, index) => (
@@ -230,7 +235,10 @@ export default function ClientTasksCard({ applicationId, gig, ownEmail, groupLin
         </ol>
       </header>
 
-      {/* Where the how-to lives: the hiring team already shared it in the onboarding group. Compact once they've started. */}
+      {/* The how-to: the gig's own guide when the team added one, otherwise a pointer to the onboarding group. */}
+      {guide ? (
+        <ClientGuidePanel guide={guide} company={gig.company} groupLink={link} groupJoined={groupJoined} defaultOpen={firstRun || !data} applicationId={applicationId} />
+      ) : (
       <div className={cx("mx-4 mt-4 rounded-xl border border-[#cfe5d6] bg-[#f3faf5] @md:mx-5", firstRun || !data ? "p-3 @md:p-3.5" : "px-3 py-2")}>
         <div className={cx("flex gap-3", firstRun || !data ? "flex-col @lg:flex-row @lg:items-center" : "items-center")}>
           <div className={cx("flex min-w-0 flex-1 gap-2.5", firstRun || !data ? "items-start" : "items-center")}>
@@ -261,6 +269,7 @@ export default function ClientTasksCard({ applicationId, gig, ownEmail, groupLin
           ) : null}
         </div>
       </div>
+      )}
 
       {/* Once clients are sent: what's been earned, waiting and turned down. */}
       {firstRun ? null : (

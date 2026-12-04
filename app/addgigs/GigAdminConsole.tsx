@@ -60,6 +60,8 @@ import {
 } from "@/lib/gigApplicationMode";
 import { GigSampleVideosField } from "./GigSampleVideosField";
 import { Field, FormSection, Segmented, SwitchRow, inputCls, textareaCls } from "./gigFormUi";
+import { CLIENT_GUIDE_MAX, encodeClientGuide, parseClientGuideText } from "@/lib/clientGuide";
+import ClientGuidePreview from "./ClientGuidePreview";
 import { accountPlatformFor, encodeAccountInstructions, parseAccountInstructions, type AccountSetupView, type RemovedAccountRecord } from "@/lib/accountSetup";
 import { NEW_CREATOR_HOLD_DAYS } from "@/lib/newCreatorHold";
 import { gigLogoUrl, withGigLogo } from "@/lib/gigLogo";
@@ -263,6 +265,8 @@ function buildRequirementLines(input: {
   customMedia: string;
   /** Content Posting only: how to set up the account creators must create before screening. */
   accountInstructions?: string;
+  /** Project gigs paid per task: how approved creators find and convert clients, shown in their Your clients card. */
+  clientGuide?: string;
   sampleVideos?: GigSample[];
   projectBrief: string;
   hiringCapacity: string;
@@ -281,6 +285,8 @@ function buildRequirementLines(input: {
     parseCustomRequirementsText(input.customMedia).forEach((line) => out.push(`Media::${line}`));
     const accountLine = input.gigType === "Content Posting" ? encodeAccountInstructions(input.accountInstructions ?? "") : null;
     if (accountLine) out.push(accountLine);
+    const guideLine = input.gigType === "Project" ? encodeClientGuide(input.clientGuide ?? "") : null;
+    if (guideLine) out.push(guideLine);
     out.push(...sampleLines(input.sampleVideos));
     out.push(...parseCustomRequirementsText(input.customRequirements));
     return out;
@@ -330,6 +336,7 @@ function readCustomFieldsFromRequirements(requirements: string[]) {
     customRequirements,
     customMedia,
     accountInstructions: parseAccountInstructions(requirements),
+    clientGuide: parseClientGuideText(requirements),
     applicationMode: readGigApplicationMode(requirements),
     kycRequired: !["false", "0", "no", "off"].includes((meta.kyc_required ?? "true").toLowerCase()),
   };
@@ -610,6 +617,7 @@ function GigAdminConsole({
     customGigType: "",
     customBrief: "",
     accountInstructions: "",
+    clientGuide: "",
     customRequirements: "",
     customMedia: "",
     sampleVideos: [] as GigSample[],
@@ -1006,6 +1014,9 @@ function GigAdminConsole({
     if (form.payoutType === "Per 1k Views" && !isValidViewPayoutRate(form.payout)) return "Enter a positive amount per 1,000 views, such as ₹100.";
     if (form.gigType === "Custom" && !form.customGigType.trim()) return "Custom gig type label is required.";
     if ((form.gigType === "Custom" || form.gigType === "Project" || form.gigType === "Content Posting") && !form.customBrief.trim()) return "A project brief is required for this gig type.";
+    if (form.gigType === "Project") {
+      try { encodeClientGuide(form.clientGuide); } catch (error) { return error instanceof Error ? error.message : "Check the client guide."; }
+    }
     return null;
   };
 
@@ -1191,6 +1202,7 @@ function GigAdminConsole({
       customGigType: "",
       customBrief: "",
       accountInstructions: "",
+      clientGuide: "",
       customRequirements: "",
       customMedia: "",
       sampleVideos: [] as GigSample[],
@@ -1231,6 +1243,7 @@ function GigAdminConsole({
       customGigType: customLabel,
       customBrief: customFields.customBrief,
       accountInstructions: customFields.accountInstructions,
+      clientGuide: customFields.clientGuide,
       customRequirements: customFields.customRequirements,
       customMedia: customFields.customMedia,
       sampleVideos: parseGigSamples(gig.requirements),
@@ -1351,6 +1364,7 @@ function GigAdminConsole({
       customGigType: "",
       customBrief: "",
       accountInstructions: "",
+      clientGuide: "",
       customRequirements: "",
       customMedia: "",
       sampleVideos: [] as GigSample[],
@@ -1508,6 +1522,7 @@ function GigAdminConsole({
       requirements: projectFields.requirementsText,
       customBrief: customFields.customBrief,
       accountInstructions: customFields.accountInstructions,
+      clientGuide: customFields.clientGuide,
       customRequirements: customFields.customRequirements,
       customMedia: customFields.customMedia,
       sampleVideos: parseGigSamples(gig.requirements),
@@ -2262,6 +2277,29 @@ function GigAdminConsole({
                     />
                   </Field>
                 )}
+                {form.gigType === "Project" && (
+                  <Field
+                    label="Client guide · after approval"
+                    wide
+                    count={{ value: form.clientGuide.length, max: CLIENT_GUIDE_MAX }}
+                    hint={form.payoutType === "Per task"
+                      ? "Approved creators see this in their Your clients card. Paste it as you share it on WhatsApp: 📌 lines become tabs, **bold** lines become headings, • lines become lists, a list after \"keywords\" becomes tap-to-copy search terms, and the text under a **Reference DM** heading gets a Copy button."
+                      : "Shown only when the payout type is Per task, where creators send clients for review."}
+                  >
+                    <textarea
+                      className={`${textareaCls} min-h-[8rem]`}
+                      value={form.clientGuide}
+                      maxLength={CLIENT_GUIDE_MAX}
+                      onChange={(e) => setForm((prev) => ({ ...prev, clientGuide: e.target.value }))}
+                      placeholder={"📌 **Finding clients**\nSearch on Instagram using keywords such as:\n• AI dropshipping store\n• AI Shopify store\n\n**Reference DM**\nHey! We're from …\n\n🌐 **Website:** https://…"}
+                    />
+                  </Field>
+                )}
+                {form.gigType === "Project" && form.clientGuide.trim() ? (
+                  <div className="-mt-2 min-w-0 sm:col-span-2">
+                    <ClientGuidePreview text={form.clientGuide} company={form.company} active={form.payoutType === "Per task"} />
+                  </div>
+                ) : null}
                 {form.gigType !== "Custom" && form.gigType !== "Project" && (
                   <Field label="Project brief" wide count={{ value: form.projectBrief.length }} hint="Shown before proposal submission.">
                     <textarea
@@ -2582,6 +2620,7 @@ function GigAdminConsole({
                         customGigType: "",
                         customBrief: "",
                         accountInstructions: "",
+                        clientGuide: "",
                         customRequirements: "",
                         customMedia: "",
                         sampleVideos: [] as GigSample[],

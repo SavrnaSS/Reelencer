@@ -20,6 +20,7 @@ import AccountSetupPanel from "./AccountSetupPanel";
 import WhatsAppGroupInvite from "./WhatsAppGroupInvite";
 import ClientTasksCard, { CLIENT_TASKS_ANCHOR } from "./ClientTasksCard";
 import { isClientTaskGig, type ClientTaskSummary } from "@/lib/clientTasks";
+import { parseClientGuideText } from "@/lib/clientGuide";
 import AccountSetupCountdown from "./AccountSetupCountdown";
 import GigSampleReel from "./GigSampleReel";
 import SocialAccountsView from "./SocialAccountsView";
@@ -6348,6 +6349,7 @@ export default function DashboardPage() {
                                   ownEmail={profileEmail}
                                   groupLink={selectedGigApplication.proposal?.whatsappLink ?? null}
                                   groupJoined={!!selectedGigApplication.proposal?.groupJoinedConfirmed}
+                                  guideText={parseClientGuideText(selectedGig.requirements)}
                                   onSummary={(summary) => setClientTaskProgress({ applicationId: String(selectedGigApplication.id), summary })}
                                 />
                               ) : null}
