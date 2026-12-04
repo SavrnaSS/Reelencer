@@ -5,6 +5,7 @@ import { ApiError, databaseError } from "@/lib/api/errors";
 import { updateApplicationAccount } from "@/lib/api/socialLink";
 import { firstName, renderBrandEmail, type EmailIllustration, type EmailTone } from "@/lib/email/brandEmail";
 import { emailBaseUrl, sendEmail, type EmailCategory } from "@/lib/email/send";
+import { buildApprovalEmail, type ApprovalGig } from "@/lib/approvalEmail";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { isUuid } from "@/lib/api/work";
 
@@ -58,6 +59,8 @@ export type NotificationContext = {
   recipient: string;
   gigTitle: string;
   company: string;
+  /** The gig itself, so emails can speak to its work and pay. */
+  gig?: ApprovalGig;
   gigUrl: string;
 };
 
@@ -160,7 +163,7 @@ export async function resolveNotificationContext(sb: ReturnType<typeof supabaseA
   const [{ data: worker }, { data: workerByUserId }, { data: gig }, { data: workerProfileByCode }, { data: workerProfileById }, { data: kycByWorker }, { data: siblingApps }] = await Promise.all([
     sb.from("workers").select("id,user_id,email,name").eq("id", workerCode).maybeSingle(),
     byUserId ? sb.from("workers").select("id,user_id,email,name").eq("user_id", workerCode).maybeSingle() : none,
-    sb.from("gigs").select("title,company").eq("id", gigId).maybeSingle(),
+    sb.from("gigs").select("title,company,gig_type,payout,payout_type,requirements").eq("id", gigId).maybeSingle(),
     sb.from("profiles").select("id,display_name,worker_code").eq("worker_code", workerCode).maybeSingle(),
     byUserId ? sb.from("profiles").select("id,display_name,worker_code").eq("id", workerCode).maybeSingle() : none,
     sb.from("worker_kyc").select("user_id").eq("worker_id", workerCode).order("reviewed_at", { ascending: false }).limit(1).maybeSingle(),
@@ -245,6 +248,12 @@ export async function resolveNotificationContext(sb: ReturnType<typeof supabaseA
       gigTitle: String(gig?.title ?? "your project"),
       company: String(gig?.company ?? "Reelencer"),
       gigUrl: `${appBaseUrl()}${findGigHref(gigId)}`,
+      gig: gig
+        ? {
+            title: String(gig.title ?? "your project"), company: String(gig.company ?? "Reelencer"),
+            gigType: gig.gig_type ?? null, payout: gig.payout ?? null, payoutType: gig.payout_type ?? null, requirements: gig.requirements,
+          }
+        : undefined,
     },
   };
 }
@@ -304,6 +313,18 @@ export async function sendLifecycleNotification(
   });
   const result = await sendDecisionEmail(to, subject, html, text);
   return { sent: true, recipient: to, provider: result?.provider };
+}
+
+/** The approval email written for the gig: its work, its pay and the first steps. */
+function sendApprovalEmail(to: string | null, context: NotificationContext | null, proposal: ProposalPayload) {
+  const email = buildApprovalEmail({
+    firstName: firstName(context?.recipient) || undefined,
+    gig: context?.gig ?? { title: context?.gigTitle ?? "your gig", company: context?.company ?? "Reelencer" },
+    groupLink: proposal.whatsappLink,
+    groupJoined: !!proposal.groupJoinedConfirmed,
+    note: proposal.adminNote,
+  });
+  return sendLifecycleNotification(to, context, { ...email, tone: "success", illustration: "success", stepsBeforeCta: true });
 }
 
 export type ApplicationActor = { userId: string; isAdmin: boolean; aliases: string[] };
@@ -472,24 +493,7 @@ export async function applyApplicationUpdate(actor: ApplicationActor, id: string
         secondaryCtaHref: nextProposal.whatsappLink?.trim() || undefined,
       });
     } else if (proposalStatusChanged && nextProposal.reviewStatus === "Accepted") {
-      mailStatus = await sendLifecycleNotification(to, context, {
-        eyebrow: "Proposal Approved",
-        tone: "success",
-        title: "Your proposal has moved into onboarding",
-        intro: `Recruiter review for ${context?.gigTitle ?? "this role"} at ${context?.company ?? "Reelencer"} is complete. You are now approved to continue to the onboarding stage.`,
-        highlights: [
-          { label: "Decision", value: "Approved" },
-          { label: "Stage", value: "Onboarding unlocked" },
-        ],
-        sections: [
-          { label: "Recruiter note", value: String(nextProposal.adminNote ?? "").trim() || "Your proposal has been approved. Continue to the next onboarding checkpoint." },
-          { label: "Operational guidance", value: String(nextProposal.adminExplanation ?? "").trim() || "Open your project panel to review the latest onboarding plan and recruiter expectations." },
-          { label: "Next actions", value: String(nextProposal.onboardingSteps ?? "").trim() || "Review the onboarding instructions, join the assigned communication channel if provided, and wait for the recruiter handoff." },
-        ],
-        ctaLabel: "Start onboarding",
-        secondaryCtaLabel: nextProposal.whatsappLink?.trim() ? "Join the WhatsApp group" : undefined,
-        secondaryCtaHref: nextProposal.whatsappLink?.trim() || undefined,
-      });
+      mailStatus = await sendApprovalEmail(to, context, nextProposal);
     } else if (proposalStatusChanged && nextProposal.reviewStatus === "Rejected") {
       mailStatus = await sendLifecycleNotification(to, context, {
         eyebrow: "Proposal Update",
@@ -569,31 +573,26 @@ export async function applyApplicationUpdate(actor: ApplicationActor, id: string
         ],
         ctaLabel: "Track my application",
       });
-    } else if ((nextStatus === "Accepted" || nextStatus === "Rejected") && prevStatus !== nextStatus) {
+    } else if (nextStatus === "Accepted" && prevStatus !== nextStatus) {
+      mailStatus = await sendApprovalEmail(to, context, nextProposal);
+    } else if (nextStatus === "Rejected" && prevStatus !== nextStatus) {
       mailStatus = await sendLifecycleNotification(to, context, {
-        eyebrow: "Final Recruiter Decision",
-        tone: nextStatus === "Accepted" ? "success" : "closed",
-        title: nextStatus === "Accepted" ? "You have been selected to move forward" : "Recruiter review has been completed",
-        intro:
-          nextStatus === "Accepted"
-            ? `Your application for ${context?.gigTitle ?? "this role"} at ${context?.company ?? "Reelencer"} has cleared the final recruiter review.`
-            : `Your application for ${context?.gigTitle ?? "this role"} at ${context?.company ?? "Reelencer"} has completed final recruiter review.`,
+        eyebrow: "Application update",
+        tone: "closed",
+        title: "This one didn't work out",
+        intro: `Thanks for applying to ${context?.gigTitle ?? "this gig"} at ${context?.company ?? "Reelencer"}. The hiring team has decided not to move forward with your application this time.`,
         highlights: [
-          { label: "Final outcome", value: nextStatus === "Accepted" ? "Moved forward" : "Closed" },
-          { label: "Project", value: context?.gigTitle ?? "Application" },
+          { label: "Gig", value: context?.gigTitle ?? "Application" },
+          { label: "Status", value: "Closed" },
         ],
         sections: [
-          {
-            label: "Decision summary",
-            value:
-              nextStatus === "Accepted"
-                ? "You are now approved to continue. Open your project panel to review the next handoff steps and begin the workflow."
-                : "This application has not been moved forward. Open your project panel to review the latest recruiter context and any closing notes.",
-          },
-          { label: "Recruiter note", value: String(nextProposal.adminNote ?? "").trim() },
+          { label: `A note from ${context?.company ?? "the hiring team"}`, value: String(nextProposal.adminNote ?? "").trim() },
+          { label: "What you can do", value: "New gigs are posted every week. Apply to the ones that fit your style; your profile and earnings carry over." },
         ],
-        ctaLabel: nextStatus === "Accepted" ? "Start my project" : "Find new gigs",
-        ...(nextStatus === "Accepted" ? {} : { ctaHref: `${appBaseUrl()}/dashboard?section=find`, secondaryCtaLabel: "View the decision", secondaryCtaHref: context?.gigUrl }),
+        ctaLabel: "Find new gigs",
+        ctaHref: `${appBaseUrl()}/dashboard?section=find`,
+        secondaryCtaLabel: "View the decision",
+        secondaryCtaHref: context?.gigUrl,
       });
     }
   } catch (error) {
