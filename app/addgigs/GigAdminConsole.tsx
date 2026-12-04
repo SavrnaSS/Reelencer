@@ -66,6 +66,7 @@ import { accountPlatformFor, encodeAccountInstructions, parseAccountInstructions
 import { NEW_CREATOR_HOLD_DAYS } from "@/lib/newCreatorHold";
 import { gigLogoUrl, withGigLogo } from "@/lib/gigLogo";
 import CompanyLogo from "@/app/dashboard/CompanyLogo";
+import { SETUP_REMINDER_MAX, buildSetupReminderEmail, readSetupReminders, setupReminderState } from "@/lib/setupReminder";
 import { CompanyLogoField } from "./CompanyLogoField";
 import { MAX_GIG_SAMPLES, encodeGigSample, isSampleLine, parseGigSamples, type GigSample } from "@/lib/gigSamples";
 
@@ -128,6 +129,9 @@ type GigApplication = {
     /** Content Posting gigs: the creator's new account (redacted; reveal the password through the API). */
     accountSetup?: AccountSetupView;
     removedAccounts?: RemovedAccountRecord[];
+    /** Account-setup reminders the team sent: how many, and when the last went out. */
+    setupReminders?: { count: number; lastAt: string | null };
+    whatsappNumber?: string;
   };
   status: ApplicationStatus;
   appliedAt: string;
@@ -1758,6 +1762,75 @@ function GigAdminConsole({
     await persistApplicationReview(app, review, status);
   };
 
+  /** Whether the team can remind this creator to link their account now (and which reminder it would be). */
+  const reminderStateFor = useCallback(
+    (app: GigApplication) =>
+      setupReminderState(
+        { status: app.status, gigType: gigById.get(String(app.gigId))?.gigType, setupStatus: app.proposal?.accountSetup?.status ?? null, reminders: app.proposal?.setupReminders },
+        Date.now(),
+      ),
+    [gigById],
+  );
+
+  /**
+   * Emails personalised "link your account" reminders, 25 per request. Applications that can't be reminded right now
+   * (already sent today, account already sent, decided) are skipped and counted, never retried.
+   */
+  const sendSetupReminders = async (targets: GigApplication[], label = "Remind to link account") => {
+    const eligible = targets.filter((app) => reminderStateFor(app).eligible);
+    const skipped = targets.length - eligible.length;
+    if (!eligible.length) {
+      setApplicationNotice({ tone: "danger", text: `None of the selected creators can be reminded right now: they've sent their account, were reminded in the last 24 hours, or already got all ${SETUP_REMINDER_MAX} reminders.` });
+      return { sent: 0, failed: eligible.length };
+    }
+    setBulkApplicationActionId(`remind:${Date.now()}`);
+    setApplicationNotice(null);
+    setApplicationBulkProgress({ label: `${label}…`, done: 0, total: eligible.length });
+    let sent = 0;
+    const failures = new Map<string, string>();
+    try {
+      for (let index = 0; index < eligible.length; index += 25) {
+        const batch = eligible.slice(index, index + 25);
+        try {
+          const res = await fetch("/api/admin/setup-reminders", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ applicationIds: batch.map((app) => app.id) }),
+          });
+          const payload = await res.json().catch(() => null);
+          if (!res.ok) throw new Error(payload?.error || "Reminders couldn't be sent.");
+          const results = (payload?.results ?? []) as Array<{ id: string; sent: boolean; remindedAt?: string; error?: string }>;
+          const sentAt = new Map(results.filter((r) => r.sent && r.remindedAt).map((r) => [r.id, r.remindedAt as string]));
+          results.forEach((r) => { if (r.sent) sent += 1; else failures.set(r.id, r.error || "Not sent."); });
+          if (sentAt.size) {
+            setApps((prev) => {
+              const next = prev.map((a) => {
+                const at = sentAt.get(a.id);
+                if (!at) return a;
+                const count = (a.proposal?.setupReminders?.count ?? 0) + 1;
+                return { ...a, proposal: { ...a.proposal, setupReminders: { count, lastAt: at } } };
+              });
+              writeLS(LS_KEYS.GIG_APPS, next);
+              return next;
+            });
+          }
+        } catch (error) {
+          batch.forEach((app) => failures.set(app.id, error instanceof Error ? error.message : "Not sent."));
+        }
+        setApplicationBulkProgress((prev) => (prev ? { ...prev, done: Math.min(eligible.length, index + batch.length) } : prev));
+      }
+      const parts = [`${sent} reminder${sent === 1 ? "" : "s"} emailed`];
+      if (skipped) parts.push(`${skipped} skipped (not due yet or account already sent)`);
+      if (failures.size) parts.push(`${failures.size} failed: ${[...new Set(failures.values())].slice(0, 2).join(" ")}`);
+      setApplicationNotice({ tone: failures.size ? "danger" : "success", text: `${label}: ${parts.join(" · ")}.` });
+      setSelectedApplicationIds((prev) => prev.filter((id) => failures.has(id) || !eligible.some((app) => app.id === id)));
+      return { sent, failed: failures.size };
+    } finally {
+      setBulkApplicationActionId(null);
+      setApplicationBulkProgress(null);
+    }
+  };
+
   /** Shared bulk executor for the bulk bar, the message drawer and automation rules. */
   const executeApplicationBulk = async (
     targets: GigApplication[],
@@ -1843,7 +1916,10 @@ function GigAdminConsole({
     });
   };
 
+  const appById = new Map(filteredApps.map((app) => [app.id, app] as const));
   const selectedTargets = filteredApps.filter((app) => selectedApplicationIds.includes(app.id));
+  /** How many selected creators can get a "link your account" reminder right now. */
+  const remindableSelected = selectedTargets.filter((app) => reminderStateFor(app).eligible).length;
   const runSelected = (action: ApplicationStatus | "push", label: string) => {
     if (!selectedTargets.length) {
       setApplicationNotice({ tone: "danger", text: "Select one or more applications first." });
@@ -1936,6 +2012,30 @@ function GigAdminConsole({
             }}
             onDecide={(status, review) => updateApplication(app, status, review)}
             stickyDecisions={!isDesktop}
+            reminder={(() => {
+              if (!isContentPostingGig(relatedGig?.gigType)) return undefined;
+              const state = reminderStateFor(app);
+              const setup = app.proposal?.accountSetup;
+              const preview = state.eligible && relatedGig
+                ? buildSetupReminderEmail({
+                    firstName: String(app.workerName ?? "").trim().split(/\s+/)[0] || undefined,
+                    gig: { title: relatedGig.title, company: relatedGig.company, platform: relatedGig.platform, payout: relatedGig.payout, payoutType: relatedGig.payoutType, requirements: relatedGig.requirements },
+                    code: "your code",
+                    appliedAt: app.appliedAt,
+                    stage: state.stage,
+                    kind: state.kind,
+                    changeNote: setup?.reviewNote,
+                    handle: setup?.handle,
+                  })
+                : null;
+              return {
+                state,
+                reminders: readSetupReminders(app.proposal?.setupReminders),
+                preview: preview ? { subject: preview.subject, title: preview.title, intro: preview.intro } : null,
+                busy: !!bulkApplicationActionId,
+                onSend: () => sendSetupReminders([app], "Reminder"),
+              };
+            })()}
             account={
               isContentPostingGig(relatedGig?.gigType)
                 ? {
@@ -3451,7 +3551,12 @@ function GigAdminConsole({
                         · {selectedFilteredApplications.length ? `${selectedFilteredApplications.length} of ${filteredApps.length}` : filteredApps.length}
                       </span>
                     </h2>
-                    <SmartSelectMenu apps={filteredApps} selectedIds={selectedApplicationIds} onSelect={setSelectedApplicationIds} />
+                    <SmartSelectMenu
+                      apps={filteredApps}
+                      selectedIds={selectedApplicationIds}
+                      onSelect={setSelectedApplicationIds}
+                      canRemind={(app) => { const full = appById.get(app.id); return !!full && reminderStateFor(full).eligible; }}
+                    />
                   </div>
                   <div className="grid grid-cols-[minmax(0,1fr)_auto] gap-2">
                     <label className="relative block min-w-0">
@@ -3659,6 +3764,18 @@ function GigAdminConsole({
                 <Icon d={ICONS.chat} />
                 Message
               </button>
+              {remindableSelected ? (
+                <button
+                  type="button"
+                  className={bulkBtn.ghost}
+                  disabled={!!bulkApplicationActionId}
+                  title="Email a personalised reminder to creators who haven't linked their account"
+                  onClick={() => void sendSetupReminders(selectedTargets)}
+                >
+                  <Icon d={ICONS.clock} />
+                  Remind {remindableSelected}
+                </button>
+              ) : null}
               <button type="button" className={bulkBtn.primary} disabled={!!bulkApplicationActionId} onClick={() => runSelected("Accepted", "Approve")}>
                 <Icon d={ICONS.check} />
                 Approve

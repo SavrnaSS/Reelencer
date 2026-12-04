@@ -21,6 +21,8 @@ import RelinkRejectDialog from "./RelinkRejectDialog";
 import type { RelinkRejectMode } from "@/lib/relinkRejection";
 import { handleBlocked, latestPrimaryRemoval, needsRelink, readRemovedAccounts, type AccountSetupView, type RemovedAccountRecord } from "@/lib/accountSetup";
 import { relinkChecks } from "@/lib/accountRelinkChecks";
+import SetupReminderCard, { type ReminderPreview } from "./SetupReminderCard";
+import type { ReminderState, SetupReminders } from "@/lib/setupReminder";
 import { formatWhatsappNumber, storedWhatsappNumber, whatsappChatUrl } from "@/lib/whatsappNumber";
 
 export type ReviewDraft = {
@@ -63,6 +65,8 @@ export type ApplicationDetailApp = {
 type Decision = "Accepted" | "Rejected" | "Pending";
 
 type Props = {
+  /** Content Posting gigs: remind a creator who hasn't linked their account yet. */
+  reminder?: { state: ReminderState; reminders: SetupReminders; preview: ReminderPreview | null; busy?: boolean; onSend: () => Promise<unknown> };
   app: ApplicationDetailApp;
   gigTitle: string;
   company: string;
@@ -99,6 +103,7 @@ const STATE_COPY: Record<string, string> = {
 const isUrl = (value: string) => /^https?:\/\//i.test(value.trim());
 
 export default function ApplicationDetail({
+  reminder,
   app,
   gigTitle,
   company,
@@ -254,6 +259,7 @@ export default function ApplicationDetail({
               relink={removedPrimary ? { previousHandle: removedPrimary.handle } : undefined}
             />
           ) : null}
+          {reminder ? <SetupReminderCard {...reminder} /> : null}
 
           {/* Submission */}
           <section>

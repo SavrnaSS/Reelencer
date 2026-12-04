@@ -308,7 +308,18 @@ export type AutomationApi = ReturnType<typeof useApplicationAutomation>;
  * Smart select menu
  * ---------------------------------------------------------------------------------------------- */
 
-export function SmartSelectMenu({ apps, selectedIds, onSelect }: { apps: AppLike[]; selectedIds: string[]; onSelect: (ids: string[]) => void }) {
+export function SmartSelectMenu({
+  apps,
+  selectedIds,
+  onSelect,
+  canRemind,
+}: {
+  apps: AppLike[];
+  selectedIds: string[];
+  onSelect: (ids: string[]) => void;
+  /** Content Posting creators without a linked account who can get a reminder now. */
+  canRemind?: (app: AppLike) => boolean;
+}) {
   const [open, setOpen] = useState(false);
   const [now, setNow] = useState(0);
   const ref = useRef<HTMLDivElement>(null);
@@ -328,6 +339,7 @@ export function SmartSelectMenu({ apps, selectedIds, onSelect }: { apps: AppLike
     { label: "Waiting 3+ days", hint: "Awaiting review, idle 3+ days", pick: (a) => (a.status === "Applied" || a.status === "Pending") && now - lastActivity(a) >= 3 * DAY },
     { label: "Approved · no invite", hint: "Needs a WhatsApp link", pick: (a) => a.status === "Accepted" && !a.proposal?.whatsappLink?.trim() },
     { label: "Invited · not joined", hint: "Approved, invite sent, not in group", pick: (a) => a.status === "Accepted" && !!a.proposal?.whatsappLink?.trim() && !a.proposal?.groupJoinedConfirmed },
+    ...(canRemind ? [{ label: "No account · can remind", hint: "Haven't linked their account; a reminder is due", pick: canRemind }] : []),
     { label: "With proposal", hint: "Submitted proposal details", pick: hasProposal },
     { label: "Without proposal", hint: "Direct one-step applications", pick: (a) => !hasProposal(a) },
   ];

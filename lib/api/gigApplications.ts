@@ -47,6 +47,8 @@ export type ProposalPayload = {
   removedAccounts?: RemovedAccountRecord[];
   /** Last reminder to link a replacement account (one a day at most). */
   relinkRemindedAt?: string;
+  /** Account-setup reminders the team sent (lib/setupReminder): how many and when the last went out. */
+  setupReminders?: { count: number; lastAt: string | null };
   /** Replacement accounts the team turned down (server-owned, like removedAccounts). */
   rejectedAccounts?: import("@/lib/accountSetup").RejectedAccountRecord[];
 };
@@ -403,6 +405,9 @@ export async function applyApplicationUpdate(actor: ApplicationActor, id: string
     if (prevProposal.relinkRemindedAt) proposal.relinkRemindedAt = prevProposal.relinkRemindedAt;
     delete proposal.rejectedAccounts;
     if (prevProposal.rejectedAccounts?.length) proposal.rejectedAccounts = prevProposal.rejectedAccounts;
+    // Reminder history is server-owned: it only changes when a reminder is sent.
+    delete proposal.setupReminders;
+    if (prevProposal.setupReminders) proposal.setupReminders = prevProposal.setupReminders;
     // The creator's WhatsApp number is theirs: an admin save never drops or changes it.
     delete proposal.whatsappNumber;
     if (prevProposal.whatsappNumber) proposal.whatsappNumber = prevProposal.whatsappNumber;
