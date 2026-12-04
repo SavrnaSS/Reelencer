@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { encodeClientGuide, guideStats, guideTabLabel, instagramSearchUrl, localDayKey, parseClientGuide, parseClientGuideText, personalizeMessage, CLIENT_GUIDE_MAX } from "../../lib/clientGuide";
+import { encodeClientGuide, guidePartWith, guideStats, guideTabLabel, instagramSearchUrl, localDayKey, parseClientGuide, parseClientGuideText, personalizeMessage, CLIENT_GUIDE_MAX } from "../../lib/clientGuide";
 
 const pasted = readFileSync("tests/backend/fixtures/avokartoClientGuide.txt", "utf8");
 
@@ -53,4 +53,12 @@ test("stats, Instagram search links, greetings and day keys", () => {
   assert.equal(personalizeMessage("We're from Avokarto.com.", "Riya"), "Hi Riya, we're from Avokarto.com.");
   assert.equal(personalizeMessage("Hey! x", "   "), "Hey! x");
   assert.equal(localDayKey(new Date(2026, 0, 5, 23, 59)), "2026-01-05");
+});
+
+test("the card's steps find the tab holding the keywords and the message", () => {
+  const guide = parseClientGuide(pasted);
+  assert.equal(guidePartWith(guide, "keywords"), 0);
+  assert.equal(guidePartWith(guide, "message"), 1);
+  assert.equal(guidePartWith(guide, "checklist"), 0);
+  assert.equal(guidePartWith(null, "message"), -1);
 });

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useId, useImperativeHandle, useRef, useState, type KeyboardEvent, type Ref } from "react";
 import {
   guideStats, guideTabLabel, instagramSearchUrl, localDayKey, personalizeMessage,
   type ClientGuide, type GuideBlock,
@@ -15,6 +15,9 @@ import { WhatsAppGlyph } from "./WhatsAppGroupInvite";
 // - a daily checklist that starts fresh each day;
 // - its open state, tab and progress remembered per application on this device.
 // Open on the first visit; a single row with progress once the creator has started sending clients.
+
+/** Lets the card's steps open a part: "Find people" opens the keywords, "Send the DM" the message. */
+export type ClientGuideHandle = { openPart: (index: number) => void };
 
 type Saved = { open?: boolean; tab?: number; seen?: number[]; day?: string; done?: string[] };
 const storageKey = (id: string) => `reelencer:client-guide:${id}`;
@@ -235,7 +238,7 @@ function Block(props: { block: GuideBlock; id: string; copied: string | null; co
   );
 }
 
-export default function ClientGuidePanel({ guide, company, groupLink, groupJoined, defaultOpen, applicationId, preview = false }: {
+export default function ClientGuidePanel({ guide, company, groupLink, groupJoined, defaultOpen, applicationId, preview = false, ref }: {
   guide: ClientGuide;
   company: string;
   groupLink: string | null;
@@ -246,6 +249,7 @@ export default function ClientGuidePanel({ guide, company, groupLink, groupJoine
   applicationId?: string;
   /** The admin form's preview: nothing is remembered. */
   preview?: boolean;
+  ref?: Ref<ClientGuideHandle>;
 }) {
   const uid = useId();
   const persist = !preview && !!applicationId;
@@ -281,6 +285,17 @@ export default function ClientGuidePanel({ guide, company, groupLink, groupJoine
     if (next.has(key)) next.delete(key); else next.add(key);
     update({ day: today, done: [...next] });
   };
+  const sectionRef = useRef<HTMLElement>(null);
+  useImperativeHandle(ref, () => ({
+    openPart: (index: number) => {
+      const target = Math.min(Math.max(index, 0), guide.parts.length - 1);
+      update({ open: true, tab: target, seen: [...new Set([...seen, target])] });
+      window.requestAnimationFrame(() => {
+        sectionRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
+        (guide.parts.length > 1 ? tabRefs.current[target] : sectionRef.current?.querySelector<HTMLElement>("button"))?.focus({ preventScroll: true });
+      });
+    },
+  }));
   const onTabKey = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
     const last = guide.parts.length - 1;
     const target = event.key === "ArrowRight" ? (index === last ? 0 : index + 1)
@@ -300,7 +315,7 @@ export default function ClientGuidePanel({ guide, company, groupLink, groupJoine
   const contents = [stats.keywords && `${stats.keywords} search keywords`, stats.messages && "a ready message", stats.checklist && "a daily checklist"].filter(Boolean).join(", ");
 
   return (
-    <section aria-labelledby={`${uid}-title`} className="mx-4 mt-4 overflow-hidden rounded-xl border border-[#cfe5d6] bg-white @md:mx-5">
+    <section ref={sectionRef} aria-labelledby={`${uid}-title`} className="scroll-mt-24 overflow-hidden rounded-xl border border-[#cfe5d6] bg-white">
       <button
         type="button"
         aria-expanded={isOpen}

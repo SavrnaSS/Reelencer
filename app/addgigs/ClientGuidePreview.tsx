@@ -42,7 +42,7 @@ export default function ClientGuidePreview({ text, company, active }: { text: st
         </ul>
       ) : null}
       {open ? (
-        <div className="@container rounded-xl border border-dashed border-[#cfd8d1] bg-[#f6f7f5] pb-4">
+        <div className="@container rounded-xl border border-dashed border-[#cfd8d1] bg-[#f6f7f5] p-3">
           <ClientGuidePanel guide={guide} company={company.trim() || "The brand"} groupLink="https://chat.whatsapp.com/" groupJoined defaultOpen preview />
         </div>
       ) : null}

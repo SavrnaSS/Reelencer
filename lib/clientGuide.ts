@@ -211,3 +211,7 @@ export function personalizeMessage(message: string, name: string) {
 /** Local day key ("2026-12-04"), so a daily checklist starts fresh each morning. */
 export const localDayKey = (date = new Date()) =>
   `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+
+/** The first part (tab) holding a block of this kind, or -1: lets the card's steps open the right tab. */
+export const guidePartWith = (guide: ClientGuide | null, kind: GuideBlock["kind"]) =>
+  guide ? guide.parts.findIndex((p) => p.sections.some((s) => s.blocks.some((b) => b.kind === kind))) : -1;

@@ -5852,7 +5852,7 @@ export default function DashboardPage() {
                     return (
                       <>
                         {/* Header */}
-                        <div className="flex flex-col gap-3 border-b border-[#ebedea] px-4 py-4 sm:flex-row sm:items-start sm:justify-between sm:px-6 sm:py-5">
+                        <div className="grid gap-3 border-b border-[#ebedea] px-4 py-4 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-start sm:px-6 sm:py-5">
                           <div className="flex min-w-0 items-start gap-3">
                             {selectedGigReviewStatus === "Accepted" ? (
                               <span className="dashboard-success-badge relative mt-0.5 flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[#2e7d4f] text-white" aria-hidden="true">
@@ -5866,7 +5866,7 @@ export default function DashboardPage() {
                                 <UiIcon.Clipboard className="h-[18px] w-[18px]" />
                               </span>
                             )}
-                            <div className="min-w-0">
+                            <div className="min-w-0 flex-1">
                               <h2 id="gig-application-title" className="text-[16px] font-semibold text-[#1a201c]">
                                 {headerTitle}
                               </h2>
@@ -6135,6 +6135,8 @@ export default function DashboardPage() {
                                                 title: tasks?.total ? "Keep sending clients" : "Send each client you sign up",
                                                 body: tasks?.total
                                                   ? "Every new client you sign up earns again. Send each one below."
+                                                  : parseClientGuideText(selectedGig.requirements)
+                                                    ? "Follow the client guide below: search the keywords, send the ready message, then add each client's email once they sign up."
                                                   : groupLink
                                                     ? "Find clients with the guide in the WhatsApp group, then add each one's email below."
                                                     : "Add each client's email under Your clients below. The team verifies every sign-up.",

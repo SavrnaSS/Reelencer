@@ -8,8 +8,8 @@ import {
 } from "@/lib/clientTasks";
 import { Button, Icon as UiIcon, Skeleton, cx, formatMoney, formatRelative as relativeTime } from "./dashboardUi";
 import { WhatsAppGlyph } from "./WhatsAppGroupInvite";
-import ClientGuidePanel from "./ClientGuidePanel";
-import { parseClientGuide } from "@/lib/clientGuide";
+import ClientGuidePanel, { type ClientGuideHandle } from "./ClientGuidePanel";
+import { guidePartWith, guideStats, parseClientGuide } from "@/lib/clientGuide";
 
 // The creator's side of client tasks: after approval on a Project gig paid per task, they find clients using the
 // guide shared in the onboarding WhatsApp group, send each client's email here, and get paid per verified client.
@@ -188,12 +188,55 @@ export default function ClientTasksCard({ applicationId, gig, ownEmail, groupLin
   const acceptance = decided >= 3 ? Math.round(((data?.summary.approved ?? 0) / decided) * 100) : null;
   const link = groupLink && /^https:\/\/\S+$/i.test(groupLink) ? groupLink : null;
   const guide = useMemo(() => (guideText ? parseClientGuide(guideText) : null), [guideText]);
+  const guideNumbers = guideStats(guide);
+  const guideRef = useRef<ClientGuideHandle>(null);
+
+  const focusForm = () => {
+    setMode("one"); setResults(null);
+    window.setTimeout(() => { emailRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }); emailRef.current?.focus({ preventScroll: true }); }, 0);
+  };
+  const showList = (next: Filter) => {
+    setFilter(next); setShown(PAGE);
+    document.getElementById(`${uid}-list`)?.scrollIntoView({ behavior: "smooth", block: "start" });
+  };
+  const sentToday = data ? Math.max(0, CLIENT_TASK_LIMITS.perDay - remaining) : 0;
+  const summary = data?.summary;
+  type Step = { title: string; body: string; done?: boolean; current?: boolean; badge?: string; tone?: "good" | "wait"; onClick?: () => void; href?: string };
+  const finishStep: Step = {
+    title: "Get paid",
+    body: summary?.earnedINR ? `${formatMoney(summary.earnedINR)} earned so far` : summary?.pendingINR ? `${formatMoney(summary.pendingINR)} in review` : `${pay ?? "Paid"} per verified client`,
+    tone: summary?.earnedINR ? "good" : summary?.pendingINR ? "wait" : undefined,
+    done: !!summary?.approved,
+    onClick: summary?.total ? () => showList(summary.approved ? "Approved" : summary.pending ? "Pending" : "all") : undefined,
+  };
+  const sendStep: Step = {
+    title: guide ? "Add their email" : "Send their email here",
+    body: sentToday ? `${sentToday} sent today · ${remaining} left` : summary?.total ? "Keep going: every client pays" : guide ? `After they sign up on ${gig.company}` : pay ? `${pay} after the team checks it` : "Paid after the team checks it",
+    done: !!summary?.total,
+    current: !!summary?.total && !summary.approved,
+    badge: "Keep going",
+    onClick: focusForm,
+  };
+  const keywordPart = guidePartWith(guide, "keywords");
+  const messagePart = guidePartWith(guide, "message");
+  const steps: Step[] = guide
+    ? [
+        { title: "Find people", body: guideNumbers.keywords ? `Search ${guideNumbers.keywords} keywords on Instagram` : "Follow the guide's search tips", current: firstRun, badge: "Start here", onClick: () => guideRef.current?.openPart(Math.max(keywordPart, 0)) },
+        { title: "Send the DM", body: guideNumbers.messages ? "Copy the ready message" : "Use the guide's wording", onClick: () => guideRef.current?.openPart(messagePart >= 0 ? messagePart : guide.parts.length - 1) },
+        sendStep,
+        finishStep,
+      ]
+    : [
+        { title: "Find a client", body: link ? "Use the guide in the WhatsApp group" : "The team shares how in the onboarding group", current: firstRun, badge: "Start here", href: link ?? undefined },
+        { title: "They sign up", body: `With their own email on ${gig.company}` },
+        sendStep,
+      ];
 
   return (
-    <section id={CLIENT_TASKS_ANCHOR} tabIndex={-1} aria-labelledby={`${uid}-title`} className="@container scroll-mt-24 overflow-hidden rounded-2xl border border-[#dfe3de] bg-white shadow-[0_1px_2px_rgba(26,32,28,0.04)] outline-none">
-      {/* What this is, what it pays, and how it works, in one glance. */}
+    <section id={CLIENT_TASKS_ANCHOR} tabIndex={-1} aria-labelledby={`${uid}-title`} className="@container scroll-mt-24 overflow-clip rounded-2xl border border-[#dfe3de] bg-white shadow-[0_1px_2px_rgba(26,32,28,0.04)] outline-none">
+      {/* What this is, what it pays, and the work loop: four live steps that open the guide or the form. */}
       <header className="border-b border-[#e6efe8] bg-[linear-gradient(180deg,#f3faf5,#ffffff)] px-4 pb-4 pt-4 @md:px-5 @md:pt-5">
-        <div className="flex flex-col gap-3 @lg:flex-row @lg:items-start @lg:justify-between">
+        <div className="grid gap-3 @lg:grid-cols-[minmax(0,1fr)_auto] @lg:items-start">
           <div className="min-w-0">
             <p className="flex items-center gap-1.5 text-[11.5px] font-semibold uppercase tracking-[0.06em] text-[#2e7d4f]">
               <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" className="h-3.5 w-3.5" aria-hidden="true"><path d="M3.5 5h13v10h-13zM3.5 5.5 10 11l6.5-5.5" strokeLinejoin="round" /></svg>
@@ -202,44 +245,68 @@ export default function ClientTasksCard({ applicationId, gig, ownEmail, groupLin
             <h3 id={`${uid}-title`} className="mt-1.5 text-[18px] font-semibold leading-tight tracking-[-0.015em] text-[#1a201c] @md:text-[20px]">
               {pay ? <>Earn <span className="text-[#1f6b3d]">{pay}</span> for every client you sign up</> : "Get paid for every client you sign up"}
             </h3>
-            <p className="mt-1 max-w-[60ch] text-[13px] leading-5 text-[#616a64]">
-              Add each client&apos;s email below. Once the team checks their sign-up, {pay ?? "the payment"} goes to your wallet.
+            <p className="mt-1 text-[13px] leading-5 text-[#616a64]">
+              {guide
+                ? `Find people interested in ${gig.company} on Instagram, send them the ready message, and add each one's email once they sign up. ${pay ?? "The payment"} goes to your wallet when the team verifies it.`
+                : `Add each client's email below. Once the team checks their sign-up, ${pay ?? "the payment"} goes to your wallet.`}
             </p>
           </div>
-          <div className="flex shrink-0 items-center gap-2 @lg:flex-col @lg:items-end">
+          <div className="flex items-center gap-2 @lg:flex-col @lg:items-end">
             {data && data.summary.earnedINR > 0 ? (
               <span className="inline-flex items-baseline gap-1 rounded-[999px] bg-[#e3f1e7] px-3 py-1 text-[12px] font-semibold text-[#1f5131]">
                 <span className="text-[14px] tabular-nums">{formatMoney(data.summary.earnedINR)}</span> earned
               </span>
             ) : null}
-            <Button variant="primary" className="h-10 flex-1 @lg:h-9 @lg:flex-none" onClick={() => { setMode("one"); setResults(null); window.setTimeout(() => { emailRef.current?.scrollIntoView({ behavior: "smooth", block: "center" }); emailRef.current?.focus({ preventScroll: true }); }, 0); }}>
+            <Button variant="primary" className="h-10 flex-1 @lg:h-9 @lg:flex-none" onClick={focusForm}>
               + Add a client
             </Button>
           </div>
         </div>
-        {/* The three steps, always visible and short: a straight line on wide screens, a tight list on phones. */}
-        <ol className="mt-3.5 grid gap-1.5 @xl:grid-cols-3 @xl:gap-2">
-          {[
-            { title: "Find a client", body: guide ? "Follow the guide below" : "Use the guide in the WhatsApp group" },
-            { title: "They sign up", body: `With their own email on ${gig.company}` },
-            { title: "Send their email here", body: pay ? `${pay} after the team checks it` : "Paid after the team checks it" },
-          ].map((step, index) => (
-            <li key={step.title} className="flex items-start gap-2.5 rounded-lg bg-white/80 px-2.5 py-2 ring-1 ring-[#e3ece5]">
-              <span className="mt-px flex h-6 w-6 shrink-0 items-center justify-center rounded-[999px] bg-[#1f2b24] text-[11.5px] font-bold text-white">{index + 1}</span>
-              <span className="min-w-0 leading-tight">
-                <span className="block text-[12.5px] font-semibold text-[#1a201c]">{step.title}</span>
-                <span className="mt-0.5 block text-[11.5px] leading-4 text-[#6b746e] [overflow-wrap:anywhere]">{step.body}</span>
-              </span>
-            </li>
-          ))}
+        {/* The work loop. Each step is a shortcut: to the keywords, the message, the email field or the results. */}
+        <ol className={cx("mt-3.5 grid gap-1.5 @xl:gap-2", steps.length === 4 ? "grid-cols-2 @3xl:grid-cols-4" : "@xl:grid-cols-3")} aria-label="How it works">
+          {steps.map((step, index) => {
+            const content = (
+              <>
+                <span className={cx("mt-px flex h-6 w-6 shrink-0 items-center justify-center rounded-[999px] text-[11.5px] font-bold", step.done ? "bg-[#2e7d4f] text-white" : step.current ? "bg-[#1f2b24] text-white ring-4 ring-[#1f2b24]/10" : "bg-[#1f2b24] text-white")} aria-hidden="true">
+                  {step.done ? <UiIcon.Check className="h-3 w-3" /> : index + 1}
+                </span>
+                <span className="min-w-0 flex-1 leading-tight">
+                  <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                    <span className="text-[12.5px] font-semibold text-[#1a201c]">{step.title}</span>
+                    {step.current ? <span className="rounded-[999px] bg-[#1f2b24] px-1.5 py-px text-[9.5px] font-semibold uppercase tracking-[0.06em] text-white">{step.badge}</span> : null}
+                  </span>
+                  <span className={cx("mt-0.5 block text-[11.5px] leading-4 [overflow-wrap:anywhere]", step.tone === "good" ? "font-medium text-[#1f6b3d]" : step.tone === "wait" ? "font-medium text-[#8a5a12]" : "text-[#6b746e]")}>{step.body}</span>
+                </span>
+                {step.onClick || step.href ? <UiIcon.ChevronRight className="mt-1 hidden h-3.5 w-3.5 shrink-0 text-[#9aa29c] transition group-hover:translate-x-0.5 group-hover:text-[#1f6b3d] @md:block" /> : null}
+              </>
+            );
+            const tile = cx("group flex h-full w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left ring-1 transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#2e7d4f]/45",
+              step.current ? "bg-white ring-[#9fcfb0] shadow-[0_1px_2px_rgba(26,32,28,0.06)]" : "bg-white/80 ring-[#e3ece5]",
+              (step.onClick || step.href) && "hover:bg-white hover:ring-[#b9d5c0]");
+            return (
+              <li key={step.title} className="min-w-0">
+                {step.href ? (
+                  <a href={step.href} target="_blank" rel="noreferrer noopener" className={tile}>{content}</a>
+                ) : step.onClick ? (
+                  <button type="button" onClick={step.onClick} className={tile}>{content}</button>
+                ) : (
+                  <div className={tile}>{content}</div>
+                )}
+              </li>
+            );
+          })}
         </ol>
       </header>
 
+      {/* Wide screens: the guide and results on the left, the form beside them (kept in view on tall screens).
+          Phones: guide, form, results, one after another. Each column is its own container, so it lays out for its width. */}
+      <div className="grid gap-4 p-4 @md:p-5 @4xl:grid-cols-[minmax(0,1fr)_minmax(19rem,22rem)] @4xl:items-start @4xl:gap-5">
+      <div className="@container min-w-0 @4xl:col-start-1 @4xl:row-start-1">
       {/* The how-to: the gig's own guide when the team added one, otherwise a pointer to the onboarding group. */}
       {guide ? (
-        <ClientGuidePanel guide={guide} company={gig.company} groupLink={link} groupJoined={groupJoined} defaultOpen={firstRun || !data} applicationId={applicationId} />
+        <ClientGuidePanel ref={guideRef} guide={guide} company={gig.company} groupLink={link} groupJoined={groupJoined} defaultOpen={firstRun || !data} applicationId={applicationId} />
       ) : (
-      <div className={cx("mx-4 mt-4 rounded-xl border border-[#cfe5d6] bg-[#f3faf5] @md:mx-5", firstRun || !data ? "p-3 @md:p-3.5" : "px-3 py-2")}>
+      <div className={cx("rounded-xl border border-[#cfe5d6] bg-[#f3faf5]", firstRun || !data ? "p-3 @md:p-3.5" : "px-3 py-2")}>
         <div className={cx("flex gap-3", firstRun || !data ? "flex-col @lg:flex-row @lg:items-center" : "items-center")}>
           <div className={cx("flex min-w-0 flex-1 gap-2.5", firstRun || !data ? "items-start" : "items-center")}>
             <span className={cx("flex shrink-0 items-center justify-center rounded-[999px] bg-[#25d366] text-white", firstRun || !data ? "h-9 w-9" : "h-7 w-7")}>
@@ -271,9 +338,12 @@ export default function ClientTasksCard({ applicationId, gig, ownEmail, groupLin
       </div>
       )}
 
+      </div>
+
+      <div className="@container grid min-w-0 gap-3 @4xl:col-start-2 @4xl:row-span-2 @4xl:row-start-1 @4xl:[@media(min-height:760px)]:sticky @4xl:[@media(min-height:760px)]:top-24">
       {/* Once clients are sent: what's been earned, waiting and turned down. */}
       {firstRun ? null : (
-        <dl className="mx-4 mt-3 grid grid-cols-3 overflow-hidden rounded-xl border border-[#ebedea] bg-[#fafbf9] @md:mx-5">
+        <dl className="grid grid-cols-3 overflow-hidden rounded-xl border border-[#ebedea] bg-[#fafbf9]">
           {[
             { label: "Earned", value: data ? formatMoney(data.summary.earnedINR) : null, sub: data ? `${data.summary.approved} approved` : "", tone: "text-[#1f5131]", filter: "Approved" as const },
             { label: "In review", value: data ? formatMoney(data.summary.pendingINR) : null, sub: data ? `${data.summary.pending} client${data.summary.pending === 1 ? "" : "s"}` : "", tone: "text-[#8a5a12]", filter: "Pending" as const },
@@ -292,7 +362,7 @@ export default function ClientTasksCard({ applicationId, gig, ownEmail, groupLin
       )}
 
       {/* Send clients. */}
-      <div className="m-4 rounded-xl border border-[#ebedea] p-3 @md:m-5 @md:p-4">
+      <div className="rounded-xl border border-[#ebedea] p-3 @md:p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div role="tablist" aria-label="How to send" className="flex rounded-lg bg-[#f3f4f1] p-0.5">
             {([["one", "One client"], ["many", "Paste a list"]] as const).map(([id, label]) => (
@@ -418,8 +488,10 @@ export default function ClientTasksCard({ applicationId, gig, ownEmail, groupLin
         ) : null}
       </div>
 
+      </div>
+
       {/* What was sent, and what happened to it. */}
-      <div id={`${uid}-list`} className="scroll-mt-24 border-t border-[#ebedea] px-4 pb-4 pt-3 @md:px-5 @md:pb-5">
+      <div id={`${uid}-list`} className="@container min-w-0 scroll-mt-24 border-t border-[#ebedea] pt-4 @4xl:col-start-1 @4xl:row-start-2 @4xl:border-t-0 @4xl:pt-0">
         <div className="flex flex-col gap-2 @lg:flex-row @lg:items-center @lg:justify-between">
           <div role="tablist" aria-label="Filter clients" className="grid grid-cols-2 gap-1 @md:flex @md:flex-wrap">
             {([["all", "All"], ["Pending", "In review"], ["Approved", "Approved"], ["Rejected", "Not accepted"]] as const).map(([id, label]) => (
@@ -495,6 +567,7 @@ export default function ClientTasksCard({ applicationId, gig, ownEmail, groupLin
             Show {Math.min(20, visible.length - shown)} more of {visible.length - shown}
           </button>
         ) : null}
+      </div>
       </div>
     </section>
   );
