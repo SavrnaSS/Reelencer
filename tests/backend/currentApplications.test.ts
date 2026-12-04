@@ -11,7 +11,17 @@ const oldFetch = globalThis.fetch, oldEnv = { ...process.env };
 const id = "33333333-3333-4333-8333-333333333333";
 const calls: URL[] = [];
 let cap = 100, unavailable = false;
-const rows = Array.from({ length: 1105 }, (_, index) => ({ id: `app-${index}`, gig_id: "gig-1", worker_code: "WKR-CURRENT", worker_name: "Current Creator", status: "Pending", applied_at: "2026-10-25T10:00:00Z" }));
+// Newest first, with runs of rows sharing a timestamp so ties must be broken by id.
+const rows = Array.from({ length: 1105 }, (_, index) => ({ id: `app-${String(index).padStart(5, "0")}`, gig_id: "gig-1", worker_code: "WKR-CURRENT", worker_name: "Current Creator", status: "Pending", applied_at: new Date(Date.UTC(2026, 9, 25, 10) - Math.floor(index / 7) * 60_000).toISOString() }))
+  .sort((a, b) => b.applied_at.localeCompare(a.applied_at) || b.id.localeCompare(a.id));
+/** PostgREST's keyset filter: (applied_at.lt."T",and(applied_at.eq."T",id.lt.ID)). */
+function afterCursor(or: string | null) {
+  if (!or) return () => true;
+  const match = /^\(applied_at\.lt\."([^"]+)",and\(applied_at\.eq\."([^"]+)",id\.lt\.([^)]+)\)\)$/.exec(or);
+  assert.ok(match, `Unexpected cursor filter: ${or}`);
+  const at = Date.parse(match[1]), id = match[3];
+  return (row: { applied_at: string; id: string }) => Date.parse(row.applied_at) < at || (Date.parse(row.applied_at) === at && row.id < id);
+}
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json" } });
 before(() => {
   process.env = { ...oldEnv, NEXT_PUBLIC_SUPABASE_URL: "https://applications.example.test", NEXT_PUBLIC_SUPABASE_ANON_KEY: "test-anon", SUPABASE_SERVICE_ROLE_KEY: "test-service", ADMIN_EMAIL: "operator@example.test", NEXT_PUBLIC_ENABLE_DEMO_MODE: "false" };
@@ -27,8 +37,9 @@ before(() => {
     assert.equal(init?.method ?? "GET", "GET", "Hidden applications cannot reach an update or email request");
     if (unavailable) return json({ code: "08006", message: "Data temporarily unavailable" }, 503);
     if (url.searchParams.has("id")) return json([]);
-    const offset = Number(url.searchParams.get("offset") ?? 0), limit = Math.min(cap, Number(url.searchParams.get("limit") ?? 1000));
-    return json(rows.slice(offset, offset + limit));
+    assert.equal(url.searchParams.get("offset"), null, "Pages continue after the last row instead of skipping rows");
+    const limit = Math.min(cap, Number(url.searchParams.get("limit") ?? 1000));
+    return json(rows.filter(afterCursor(url.searchParams.get("or"))).slice(0, limit));
   };
 });
 beforeEach(() => { calls.length = 0; cap = 100; unavailable = false; });
@@ -39,7 +50,8 @@ test("application pagination proves completeness beyond 1,000 rows even with a s
   const result = await readCurrentApplications(client(), { gigId: "gig-1", workerAliases: ["WKR-CURRENT", id] });
   assert.equal(result.length, 1105);
   assert.equal(new Set(result.map(row => row.id)).size, 1105);
-  assert.equal(Number(calls.at(-1)?.searchParams.get("offset")), 1105);
+  assert.deepEqual(result.map(row => row.id), rows.map(row => row.id), "Same rows, same order, none skipped or repeated");
+  assert.ok(calls.at(-1)?.searchParams.get("or"), "The last request proves there is nothing after the final row");
   assert.ok(calls.every(url => url.searchParams.get("order") === "applied_at.desc,id.desc" && url.searchParams.get("gig_id") === "eq.gig-1" && url.searchParams.has("worker_code")));
 });
 
