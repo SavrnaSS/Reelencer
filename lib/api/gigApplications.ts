@@ -5,7 +5,7 @@ import { ApiError, databaseError } from "@/lib/api/errors";
 import { updateApplicationAccount } from "@/lib/api/socialLink";
 import { firstName, renderBrandEmail, type EmailIllustration, type EmailTone } from "@/lib/email/brandEmail";
 import { emailBaseUrl, sendEmail, type EmailCategory } from "@/lib/email/send";
-import { buildApprovalEmail, type ApprovalGig } from "@/lib/approvalEmail";
+import { buildApprovalEmail, buildWhatsappInviteEmail, type ApprovalGig } from "@/lib/approvalEmail";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { isUuid } from "@/lib/api/work";
 
@@ -327,6 +327,27 @@ function sendApprovalEmail(to: string | null, context: NotificationContext | nul
   return sendLifecycleNotification(to, context, { ...email, tone: "success", illustration: "success", stepsBeforeCta: true });
 }
 
+/** The WhatsApp invite written for the gig; the button opens the group, the second link the gig page. */
+function sendInviteEmail(to: string | null, context: NotificationContext | null, proposal: ProposalPayload, approved: boolean, note: string, automatic: boolean) {
+  const email = buildWhatsappInviteEmail({
+    firstName: firstName(context?.recipient) || undefined,
+    gig: context?.gig ?? { title: context?.gigTitle ?? "your gig", company: context?.company ?? "Reelencer" },
+    groupLink: proposal.whatsappLink,
+    approved,
+    note,
+    automatic,
+  });
+  const link = proposal.whatsappLink?.trim();
+  return sendLifecycleNotification(to, context, {
+    ...email,
+    tone: "success",
+    stepsBeforeCta: true,
+    ctaHref: link && /^https:\/\//i.test(link) ? link : context?.gigUrl,
+    secondaryCtaHref: link ? context?.gigUrl : undefined,
+    secondaryCtaLabel: link ? email.secondaryCtaLabel : undefined,
+  });
+}
+
 export type ApplicationActor = { userId: string; isAdmin: boolean; aliases: string[] };
 
 export type ApplicationUpdates = {
@@ -419,60 +440,9 @@ export async function applyApplicationUpdate(actor: ApplicationActor, id: string
     const { to, context } = await resolveNotificationContext(sb, data);
     if (explicitNotificationMode === "auto_whatsapp_invite") {
       // Sent automatically shortly after the creator applies, while the application is still in screening.
-      const note = String(updates.notificationNote ?? "").trim();
-      mailStatus = await sendLifecycleNotification(to, context, {
-        eyebrow: "WhatsApp Group Invite",
-        tone: "success",
-        title: `Join the ${context?.gigTitle ?? "gig"} WhatsApp group`,
-        intro: `Thanks for applying to ${context?.gigTitle ?? "this gig"} at ${context?.company ?? "Reelencer"}. The hiring team runs a WhatsApp group where accurate instructions and a guide on how to approach USA clients will be provided.`,
-        highlights: [
-          { label: "Channel", value: "WhatsApp group" },
-          { label: "Application", value: nextStatus === "Accepted" ? "Approved" : "In screening" },
-        ],
-        sections: [
-          ...(note ? [{ label: "From the hiring team", value: note }] : []),
-          {
-            label: "What you'll get in the group",
-            value: "Step-by-step instructions, a guide on approaching USA clients, and updates from the hiring team as soon as they're shared.",
-          },
-          {
-            label: "What to do now",
-            value: "Join the group with the button below, then tap \"I've joined\" on your application so the team knows you're in. Only join through this link, and never share passwords or OTPs in group chats.",
-          },
-        ],
-        ctaLabel: "Join the WhatsApp group",
-        ctaHref: nextProposal.whatsappLink?.trim() || context?.gigUrl,
-        secondaryCtaLabel: "View my application",
-        secondaryCtaHref: context?.gigUrl,
-      });
+      mailStatus = await sendInviteEmail(to, context, nextProposal, nextStatus === "Accepted", String(updates.notificationNote ?? "").trim(), true);
     } else if (explicitNotificationMode === "whatsapp_invite") {
-      mailStatus = await sendLifecycleNotification(to, context, {
-        eyebrow: "WhatsApp Invite Issued",
-        tone: "success",
-        title: "Your onboarding channel is ready",
-        intro: `A recruiter coordination link has been issued for ${context?.gigTitle ?? "your application"}. Open it to continue onboarding.`,
-        highlights: [
-          { label: "Channel", value: "WhatsApp onboarding" },
-          { label: "Status", value: "Invite issued" },
-        ],
-        sections: [
-          {
-            label: "Current stage",
-            value: "Your application has moved into recruiter onboarding and is waiting for you to join the issued communication channel.",
-          },
-          { label: "Recruiter note", value: String(nextProposal.adminNote ?? "").trim() || "Join the coordination channel and follow the recruiter onboarding instructions." },
-          {
-            label: "What to do now",
-            value:
-              String(nextProposal.onboardingSteps ?? nextProposal.adminExplanation ?? "").trim() ||
-              "Open your project panel, review the invite, and complete the onboarding steps shared by the recruiter.",
-          },
-        ],
-        ctaLabel: "Join the WhatsApp group",
-        ctaHref: nextProposal.whatsappLink?.trim() || context?.gigUrl,
-        secondaryCtaLabel: "View my project",
-        secondaryCtaHref: context?.gigUrl,
-      });
+      mailStatus = await sendInviteEmail(to, context, nextProposal, nextStatus === "Accepted", String(nextProposal.adminNote ?? "").trim(), false);
     } else if (explicitNotificationMode === "workflow_update") {
       mailStatus = await sendLifecycleNotification(to, context, {
         eyebrow: "Recruiter Workflow Update",
@@ -511,33 +481,7 @@ export async function applyApplicationUpdate(actor: ApplicationActor, id: string
         ctaLabel: "See the feedback",
       });
     } else if (whatsappLinkAdded) {
-      mailStatus = await sendLifecycleNotification(to, context, {
-        eyebrow: "WhatsApp Invite Issued",
-        tone: "success",
-        title: "Your onboarding channel is ready",
-        intro: `A recruiter coordination link has been issued for ${context?.gigTitle ?? "your application"}. Open it to continue onboarding.`,
-        highlights: [
-          { label: "Channel", value: "WhatsApp onboarding" },
-          { label: "Status", value: "Invite issued" },
-        ],
-        sections: [
-          {
-            label: "Current stage",
-            value: "Your application has moved into recruiter onboarding and is waiting for you to join the issued communication channel.",
-          },
-          { label: "Recruiter note", value: String(nextProposal.adminNote ?? "").trim() || "Join the coordination channel and follow the recruiter onboarding instructions." },
-          {
-            label: "What to do now",
-            value:
-              String(nextProposal.adminExplanation ?? nextProposal.onboardingSteps ?? "").trim() ||
-              "Open your project panel, review the invite, and complete the onboarding steps shared by the recruiter.",
-          },
-        ],
-        ctaLabel: "Join the WhatsApp group",
-        ctaHref: nextProposal.whatsappLink?.trim() || context?.gigUrl,
-        secondaryCtaLabel: "View my project",
-        secondaryCtaHref: context?.gigUrl,
-      });
+      mailStatus = await sendInviteEmail(to, context, nextProposal, nextStatus === "Accepted", String(nextProposal.adminNote ?? "").trim(), false);
     } else if (onboardingChanged || recruiterNoteChanged) {
       mailStatus = await sendLifecycleNotification(to, context, {
         eyebrow: "Recruiter Workflow Update",

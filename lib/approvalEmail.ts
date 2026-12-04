@@ -153,3 +153,74 @@ export function buildApprovalEmail({ firstName, gig, groupLink, groupJoined, not
     ...groupCta,
   };
 }
+
+export type InviteEmailInput = {
+  firstName?: string;
+  gig: ApprovalGig;
+  groupLink?: string | null;
+  /** Whether the application is already approved, or still in screening. */
+  approved: boolean;
+  /** The hiring team's note: the automatic invite's note, or the recruiter note on a manual one. */
+  note?: string | null;
+  /** Sent automatically right after applying (otherwise the team issued the link by hand). */
+  automatic?: boolean;
+};
+
+/**
+ * The WhatsApp group invite, written for the gig: what the group is for on this kind of work, where the
+ * application stands, and the two taps that matter (join, then "I've joined"). The same safety line on every one.
+ */
+export function buildWhatsappInviteEmail({ firstName, gig, groupLink, approved, note, automatic }: InviteEmailInput): ApprovalEmail {
+  const name = firstName?.trim();
+  const company = gig.company.trim() || "The hiring team";
+  const link = safeLink(groupLink);
+  const clientWork = isClientTaskGig(gig);
+  const posting = isContentPostingType(gig.gigType ?? "");
+  const pay = String(gig.payout ?? "").trim();
+  const guide = clientWork ? parseClientGuide(parseClientGuideText(gig.requirements)) : null;
+  const teamNote = String(note ?? "").trim();
+
+  const purpose = clientWork
+    ? `tips on finding clients, answers when a client asks something you're unsure about, and updates from ${company}`
+    : posting
+      ? `the posting brief, schedule changes and updates from ${company}`
+      : `instructions and updates from ${company}`;
+  const after = approved
+    ? clientWork
+      ? { title: "Start finding clients", body: guide ? "Your client guide is on your gig page: search keywords, a ready message to copy, and a daily checklist." : "Open your gig page for your next steps, then add each client's email under Your clients." }
+      : { title: "Start the work", body: "Your next steps and the brief are on your gig page." }
+    : {
+        title: "We'll email you the decision",
+        body: clientWork && guide
+          ? "Once you're approved, your gig page unlocks the full client guide: search keywords, a ready message and a daily checklist."
+          : "You'll hear from us as soon as the hiring team reviews your application.",
+      };
+  const greeting = name ? `${name}, join` : "Join";
+
+  return {
+    eyebrow: "WhatsApp group invite",
+    subject: approved ? `Your ${company} WhatsApp group is ready` : `Join the ${company} WhatsApp group for ${gig.title}`,
+    title: `${greeting} the ${company} group`,
+    preheader: clientWork && pay ? `Get tips for earning ${pay} per client, straight from ${company}.` : `Updates for ${gig.title}, straight from ${company}.`,
+    intro: automatic
+      ? `Thanks for applying to ${gig.title}! While the team reviews your application, join the group for ${purpose}.`
+      : `${company} added you to the group for ${gig.title}. It's where you'll get ${purpose}.`,
+    highlights: [
+      { label: "Application", value: approved ? "Approved" : "In review" },
+      ...(clientWork && pay ? [{ label: "You'll earn", value: `${pay} per verified client` }] : posting && gig.payout ? [{ label: "Payout", value: payoutPhrase(gig.payout ?? undefined, gig.payoutType ?? undefined) || String(gig.payout) }] : []),
+    ],
+    sections: [
+      ...(teamNote ? [{ label: `A note from ${company}`, value: teamNote }] : []),
+      { label: "Stay safe", value: "Only join through the button in this email. Reelencer and the team will never ask for your password or an OTP in a group." },
+    ],
+    stepsTitle: "Two taps, then you're set",
+    steps: [
+      { title: "Join the group", body: link ? "Tap the button below to open WhatsApp." : "The link will appear on your gig page as soon as the team adds it." },
+      { title: "Tap \"I've joined\"", body: "On your application, so the team knows you're in." },
+      after,
+    ],
+    ctaLabel: link ? "Join the WhatsApp group" : "Open my application",
+    ctaNote: link ? "The link opens WhatsApp on your phone." : undefined,
+    secondaryCtaLabel: approved ? "Open my gig page" : "View my application",
+  };
+}

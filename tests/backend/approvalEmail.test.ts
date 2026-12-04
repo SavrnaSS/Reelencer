@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { buildApprovalEmail } from "../../lib/approvalEmail";
+import { buildApprovalEmail, buildWhatsappInviteEmail } from "../../lib/approvalEmail";
 import { encodeClientGuide } from "../../lib/clientGuide";
 import { renderBrandEmail } from "../../lib/email/brandEmail";
 
@@ -49,4 +49,25 @@ test("the email renders with every step and no raw markdown", () => {
   for (const step of email.steps) assert.ok(text.includes(step.title));
   assert.ok(!html.includes("**") && !text.includes("**"));
   assert.ok(html.includes("Open my client guide"));
+});
+
+test("the WhatsApp invite speaks to the gig and where the application stands", () => {
+  const auto = buildWhatsappInviteEmail({ firstName: "Sumit", gig: clientGig, groupLink: "https://chat.whatsapp.com/abc", approved: false, automatic: true, note: "Say hi when you join" });
+  assert.equal(auto.subject, "Join the Avokarto.com WhatsApp group for Client acquisition - DM Process");
+  assert.equal(auto.title, "Sumit, join the Avokarto.com group");
+  assert.match(auto.intro, /^Thanks for applying.*tips on finding clients/);
+  assert.deepEqual(auto.highlights, [{ label: "Application", value: "In review" }, { label: "You'll earn", value: "₹150 per verified client" }]);
+  assert.match(auto.steps[2].body, /Once you're approved.*full client guide/);
+  assert.deepEqual(auto.sections[0], { label: "A note from Avokarto.com", value: "Say hi when you join" });
+  assert.match(auto.sections.at(-1)!.value, /never ask for your password or an OTP/);
+  assert.equal(auto.ctaLabel, "Join the WhatsApp group");
+
+  const issued = buildWhatsappInviteEmail({ gig: clientGig, groupLink: "https://chat.whatsapp.com/abc", approved: true });
+  assert.equal(issued.subject, "Your Avokarto.com WhatsApp group is ready");
+  assert.equal(issued.steps[2].title, "Start finding clients");
+
+  const posting = buildWhatsappInviteEmail({ gig: { title: "Reels", company: "Lumi", gigType: "Content Posting", payout: "₹300", payoutType: "Per post" }, groupLink: null, approved: false, automatic: true });
+  assert.match(posting.intro, /posting brief/);
+  assert.equal(posting.ctaLabel, "Open my application", "no group link: the button opens the application");
+  assert.ok(!JSON.stringify(posting).includes("client"), "non-client gigs never mention clients");
 });
