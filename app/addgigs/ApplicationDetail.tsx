@@ -21,6 +21,7 @@ import RelinkRejectDialog from "./RelinkRejectDialog";
 import type { RelinkRejectMode } from "@/lib/relinkRejection";
 import { handleBlocked, latestPrimaryRemoval, needsRelink, readRemovedAccounts, type AccountSetupView, type RemovedAccountRecord } from "@/lib/accountSetup";
 import { relinkChecks } from "@/lib/accountRelinkChecks";
+import { formatWhatsappNumber, storedWhatsappNumber, whatsappChatUrl } from "@/lib/whatsappNumber";
 
 export type ReviewDraft = {
   adminNote: string;
@@ -51,6 +52,8 @@ export type ApplicationDetailApp = {
     groupJoinedConfirmed?: boolean;
     groupJoinedConfirmedAt?: string;
     reviewedAt?: string;
+    /** Given when applying (E.164): where the team guides the creator on their reels. */
+    whatsappNumber?: string;
     accountSetup?: AccountSetupView;
     removedAccounts?: RemovedAccountRecord[];
     rejectedAccounts?: Array<{ handle: string }>;
@@ -113,6 +116,7 @@ export default function ApplicationDetail({
   const [rejecting, setRejecting] = useState<RelinkRejectMode | null>(null);
   const p = app.proposal ?? {};
   const name = app.workerName ?? app.workerId;
+  const whatsapp = storedWhatsappNumber(app.proposal?.whatsappNumber);
   const saved: ReviewDraft = {
     adminNote: p.adminNote ?? "",
     adminExplanation: p.adminExplanation ?? "",
@@ -220,6 +224,19 @@ export default function ApplicationDetail({
             {gigTypeLabel && <Meta icon={ICONS.briefcase}>{gigTypeLabel}</Meta>}
             {isDirectApply && !hasProposal && <Meta icon={ICONS.user}>Direct apply</Meta>}
           </div>
+          {whatsapp ? (
+            <a
+              href={whatsappChatUrl(whatsapp, `Hi ${name.split(/\s+/)[0]}, this is the ${company} team on Reelencer about your application for ${gigTitle}.`)}
+              target="_blank"
+              rel="noopener noreferrer"
+              title="Opens a WhatsApp chat with this creator"
+              className="mt-2 inline-flex max-w-full items-center gap-1.5 rounded-[8px] border border-[#cfe8d6] bg-[#f1f8ef] px-2.5 py-1 text-[12.5px] font-semibold text-[#1d6b3a] transition hover:bg-[#e4f3e6]"
+            >
+              <svg viewBox="0 0 24 24" className="h-3.5 w-3.5 shrink-0 fill-[#25d366]" aria-hidden="true"><path d="M12 2a10 10 0 0 0-8.6 15.1L2 22l5-1.3A10 10 0 1 0 12 2Zm5.3 14.1c-.2.6-1.3 1.2-1.8 1.2-.5.1-1 .2-3.3-.7-2.8-1.1-4.5-4-4.7-4.2-.1-.2-1.1-1.5-1.1-2.9s.7-2 1-2.3c.2-.3.5-.3.7-.3h.5c.2 0 .4 0 .6.5l.8 2c.1.2.1.3 0 .5l-.3.5-.4.4c-.1.1-.3.3-.1.6.2.3.8 1.3 1.7 2.1 1.2 1 2.1 1.3 2.4 1.5.3.1.5.1.6-.1l.9-1c.2-.3.4-.2.6-.1l1.9.9c.3.1.5.2.5.3.1.2.1.6-.1 1.1Z" /></svg>
+              <span className="tabular-nums">{formatWhatsappNumber(whatsapp)}</span>
+              <span className="font-normal text-[#4b7a5a]">· Chat</span>
+            </a>
+          ) : null}
         </div>
       </header>
 

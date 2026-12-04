@@ -77,6 +77,8 @@ import { gigLogoUrl } from "@/lib/gigLogo";
 import { NEW_CREATOR_HOLD_TITLE, newCreatorHoldMessage, newCreatorHoldUntil } from "@/lib/newCreatorHold";
 import { applicationQuota, formatWait, quotaBlocksGig, quotaCoversGig, quotaLimitMessage, strictestQuota, type ApplicationQuota } from "@/lib/applicationQuota";
 import WeeklyApplicationsMeter, { ApplicationSlotPreview } from "./WeeklyApplicationsMeter";
+import WhatsappNumberField, { type WhatsappValue } from "./WhatsappNumberField";
+import { parseWhatsappNumber, splitWhatsappNumber, storedWhatsappNumber } from "@/lib/whatsappNumber";
 
 type Role = "Admin" | "Worker";
 type AuthSession = { role?: Role; workerId?: string; email?: string; name?: string; at?: number | string };
@@ -119,6 +121,8 @@ type ProposalPayload = {
   consentText?: string;
   profileSnapshotName?: string;
   profileSnapshotEmail?: string;
+  /** The WhatsApp number the creator gave when applying (E.164), so the team can guide them. */
+  whatsappNumber?: string;
   adminNote?: string;
   adminExplanation?: string;
   whatsappLink?: string;
@@ -305,6 +309,7 @@ const INBOX_FILTERS: Array<{ id: InboxFilter; label: string }> = [
 const GIGS_CACHE_KEY = "reelencer:dashboard-gigs";
 const GIG_APPLICATIONS_CACHE_KEY = "igops:gig-apps";
 const GIGS_CACHE_TTL_MS = 1000 * 60 * 15;
+const WHATSAPP_NUMBER_KEY = "reelencer:whatsapp-number";
 const DIRECT_APPLY_CONSENT_TEXT =
   "I understand that recruiter screening, campaign instructions, and brand-specific operating guidelines for this role will be managed through Reelencer after submission.";
 
@@ -3647,6 +3652,10 @@ export default function DashboardPage() {
   const [directApplyError, setDirectApplyError] = useState<string | null>(null);
   const [directApplyAuthEmail, setDirectApplyAuthEmail] = useState("");
   const [directApplyContactLoading, setDirectApplyContactLoading] = useState(false);
+  const [directApplyWhatsapp, setDirectApplyWhatsapp] = useState<WhatsappValue>(() => splitWhatsappNumber(undefined));
+  const [directApplyWhatsappTouched, setDirectApplyWhatsappTouched] = useState(false);
+  const [directApplyWhatsappPrefilled, setDirectApplyWhatsappPrefilled] = useState(false);
+  const directApplyWhatsappRef = useRef<HTMLInputElement | null>(null);
   const [directApplyLaunchGigId, setDirectApplyLaunchGigId] = useState<string | null>(location.intent === "apply" ? location.gigId : null);
   const [selectedThreadId, setSelectedThreadId] = useState<string | null>(null);
   const [expandedBriefGigId, setExpandedBriefGigId] = useState<string | null>(null);
@@ -4218,7 +4227,8 @@ export default function DashboardPage() {
   }, [directApplyContactLoading, directApplySubmissionEmail, directApplyWorkerEmail]);
 
   const directApplyReviewStateLabel = "Queued after submit";
-  const directApplyCanSubmit = directApplyAgreementChecked && !!directApplySubmissionEmail && !directApplyContactLoading && !proposalSaving;
+  const directApplyWhatsappParsed = useMemo(() => parseWhatsappNumber(directApplyWhatsapp.national, directApplyWhatsapp.dial), [directApplyWhatsapp]);
+  const directApplyCanSubmit = directApplyAgreementChecked && directApplyWhatsappParsed.ok && !!directApplySubmissionEmail && !directApplyContactLoading && !proposalSaving;
 
   const submissionWorkerId = useMemo(() => {
     const fromWorkerProfile = String(workerProfile?.workerId ?? workerProfile?.id ?? "").trim();
@@ -4566,6 +4576,13 @@ export default function DashboardPage() {
     setDirectApplyAgreementChecked(false);
     setDirectApplyAuthEmail("");
     setDirectApplyContactLoading(!directApplyWorkerEmail);
+    // Reuse the number from the creator's latest application (or this device), so they only type it once.
+    const knownNumber =
+      applications.map((application) => storedWhatsappNumber(application.proposal?.whatsappNumber)).find(Boolean) ??
+      storedWhatsappNumber(typeof window === "undefined" ? undefined : window.localStorage.getItem(WHATSAPP_NUMBER_KEY));
+    setDirectApplyWhatsapp(splitWhatsappNumber(knownNumber));
+    setDirectApplyWhatsappPrefilled(!!knownNumber);
+    setDirectApplyWhatsappTouched(false);
     setDirectApplyModalOpen(true);
 
     const authResult = await supabase.auth.getSession().catch(() => null);
@@ -4577,7 +4594,7 @@ export default function DashboardPage() {
     if (!sessionError && !directApplyWorkerEmail && !authContactEmail) {
       setDirectApplyError("Add an email to your profile or login account before submitting this application.");
     }
-  }, [directApplyTargetApplication, directApplyTargetGig, directApplyWorkerEmail, submissionWorkerId, applyBlockFor, workerId]);
+  }, [applications, directApplyTargetApplication, directApplyTargetGig, directApplyWorkerEmail, submissionWorkerId, applyBlockFor, workerId]);
 
   useLayoutEffect(() => {
     if (!directApplyLaunchGigId) return;
@@ -4625,6 +4642,11 @@ export default function DashboardPage() {
       setDirectApplyError("This application is already in the hiring queue.");
       return;
     }
+    if (!directApplyWhatsappParsed.ok) {
+      setDirectApplyWhatsappTouched(true);
+      directApplyWhatsappRef.current?.focus();
+      return;
+    }
     if (!directApplyAgreementChecked) {
       setDirectApplyError("Confirm the application terms before submitting.");
       return;
@@ -4669,6 +4691,7 @@ export default function DashboardPage() {
             consentText: DIRECT_APPLY_CONSENT_TEXT,
             profileSnapshotName: profileDisplayName || profileName || "",
             profileSnapshotEmail: resolvedWorkerEmail || undefined,
+            whatsappNumber: directApplyWhatsappParsed.e164,
           },
         }),
       });
@@ -4679,6 +4702,7 @@ export default function DashboardPage() {
       }
 
       const payload = (await response.json()) as GigApplication & { mailStatus?: { sent: boolean; reason?: string } | null };
+      try { window.localStorage.setItem(WHATSAPP_NUMBER_KEY, directApplyWhatsappParsed.e164); } catch {}
       setApplications((previous) => {
         const next = [...previous];
         const index = next.findIndex(
@@ -4734,6 +4758,7 @@ export default function DashboardPage() {
   }, [
     directApplyAgreementChecked,
     directApplySubmissionEmail,
+    directApplyWhatsappParsed,
     directApplyTargetApplication,
     directApplyTargetGig,
     profileDisplayName,
@@ -7874,6 +7899,17 @@ export default function DashboardPage() {
                     )}
                   </section>
 
+                  {/* WhatsApp: where the team guides the creator on their reels */}
+                  <WhatsappNumberField
+                    ref={directApplyWhatsappRef}
+                    id="direct-apply-whatsapp"
+                    value={directApplyWhatsapp}
+                    onChange={setDirectApplyWhatsapp}
+                    onBlur={() => { if (directApplyWhatsapp.national.trim()) setDirectApplyWhatsappTouched(true); }}
+                    showError={directApplyWhatsappTouched}
+                    prefilled={directApplyWhatsappPrefilled}
+                  />
+
                   {/* Weekly limit: what this application uses */}
                   {directApplyTargetGig && !quotaCoversGig(weeklyQuota, String(directApplyTargetGig.id)) ? (
                     <ApplicationSlotPreview quota={weeklyQuota} now={minuteNow} />
@@ -7946,7 +7982,19 @@ export default function DashboardPage() {
                   className="flex shrink-0 flex-col gap-2 border-t border-[#ebedea] bg-white px-4 pt-3 sm:flex-row sm:items-center sm:justify-between sm:px-5 sm:pb-4"
                   style={{ paddingBottom: "max(0.75rem, env(safe-area-inset-bottom))" }}
                 >
-                  {!directApplyAgreementChecked ? (
+                  {!directApplyWhatsappParsed.ok ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setDirectApplyWhatsappTouched(true);
+                        directApplyWhatsappRef.current?.scrollIntoView({ behavior: "smooth", block: "center" });
+                        directApplyWhatsappRef.current?.focus({ preventScroll: true });
+                      }}
+                      className="text-center text-[12.5px] font-medium text-[#8a5a00] underline-offset-2 hover:underline sm:text-left"
+                    >
+                      Add your WhatsApp number to submit
+                    </button>
+                  ) : !directApplyAgreementChecked ? (
                     <button
                       type="button"
                       onClick={() => {

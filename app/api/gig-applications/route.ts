@@ -3,6 +3,7 @@ import { authenticate, workerFilter } from "@/lib/api/auth";
 import { ApiError, databaseError } from "@/lib/api/errors";
 import { NextResponse, after } from "next/server";
 import { deliverWhenDue, enqueueAutoInvite } from "@/lib/api/whatsappInvites";
+import { parseWhatsappNumber } from "@/lib/whatsappNumber";
 import { resolveWorkerUserId } from "@/lib/api/work";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
 import { decodePublicWorkerName, sendContentPostingSetupMail } from "@/lib/api/accountSetup";
@@ -90,6 +91,11 @@ async function handlePOST(req: Request) {
       body.proposal.reviewStatus = body.status;
       body.proposal.submittedAt = new Date().toISOString();
       body.proposal.profileSnapshotEmail = actor.user.email;
+      // The team may contact creators on WhatsApp if they need guidance with their reels: quick apply needs a number.
+      const whatsapp = typeof proposal.whatsappNumber === "string" && proposal.whatsappNumber.trim() ? parseWhatsappNumber(proposal.whatsappNumber) : null;
+      if (whatsapp && !whatsapp.ok) throw new ApiError(400, whatsapp.error, "invalid_whatsapp_number");
+      if (whatsapp?.ok) body.proposal.whatsappNumber = whatsapp.e164;
+      else if (body.proposal.applicationMode === "direct_apply") throw new ApiError(400, "Add your WhatsApp number so the team can contact you if your reels need any corrections.", "whatsapp_number_required");
     }
     if (!body?.gigId || !body?.workerId) {
       return NextResponse.json({ error: "gigId and workerId required" }, { status: 400, headers: NO_STORE_HEADERS });

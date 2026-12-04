@@ -31,6 +31,8 @@ export type ProposalPayload = {
   consentText?: string;
   profileSnapshotName?: string;
   profileSnapshotEmail?: string;
+  /** The WhatsApp number given when applying (E.164). */
+  whatsappNumber?: string;
   adminNote?: string;
   adminExplanation?: string;
   whatsappLink?: string;
@@ -395,6 +397,9 @@ export async function applyApplicationUpdate(actor: ApplicationActor, id: string
     if (prevProposal.relinkRemindedAt) proposal.relinkRemindedAt = prevProposal.relinkRemindedAt;
     delete proposal.rejectedAccounts;
     if (prevProposal.rejectedAccounts?.length) proposal.rejectedAccounts = prevProposal.rejectedAccounts;
+    // The creator's WhatsApp number is theirs: an admin save never drops or changes it.
+    delete proposal.whatsappNumber;
+    if (prevProposal.whatsappNumber) proposal.whatsappNumber = prevProposal.whatsappNumber;
     updates = { ...updates, proposal: storedSetup ? { ...proposal, accountSetup: storedSetup } : proposal };
   }
   let accountToLink: StoredAccountSetup | undefined;
