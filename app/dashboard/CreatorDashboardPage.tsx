@@ -78,6 +78,7 @@ import { NEW_CREATOR_HOLD_TITLE, newCreatorHoldMessage, newCreatorHoldUntil } fr
 import { applicationQuota, formatWait, quotaBlocksGig, quotaCoversGig, quotaLimitMessage, strictestQuota, type ApplicationQuota } from "@/lib/applicationQuota";
 import WeeklyApplicationsMeter, { ApplicationSlotPreview } from "./WeeklyApplicationsMeter";
 import WhatsappNumberField, { type WhatsappValue } from "./WhatsappNumberField";
+import WhatsappNumberPrompt from "./WhatsappNumberPrompt";
 import { parseWhatsappNumber, splitWhatsappNumber, storedWhatsappNumber } from "@/lib/whatsappNumber";
 
 type Role = "Admin" | "Worker";
@@ -5999,6 +6000,29 @@ export default function DashboardPage() {
                                   <dd className="mt-0.5 truncate font-semibold text-[#1a201c]">{isDirectApplicationFlow ? "Quick apply" : "Proposal"}</dd>
                                 </div>
                               </dl>
+                              ) : null}
+
+                              {selectedGigApplication && selectedGigReviewStatus !== "Rejected" && !storedWhatsappNumber(selectedGigApplication.proposal?.whatsappNumber) ? (
+                                // Applied before the form asked for a WhatsApp number: ask once, without blocking anything.
+                                <WhatsappNumberPrompt
+                                  key={`wa-${selectedGigApplication.id}`}
+                                  applicationId={String(selectedGigApplication.id)}
+                                  number={selectedGigApplication.proposal?.whatsappNumber}
+                                  suggested={
+                                    applications.map((application) => storedWhatsappNumber(application.proposal?.whatsappNumber)).find(Boolean) ??
+                                    (typeof window === "undefined" ? undefined : window.localStorage.getItem(WHATSAPP_NUMBER_KEY) ?? undefined)
+                                  }
+                                  onSaved={(e164) => {
+                                    const savedId = String(selectedGigApplication.id);
+                                    window.setTimeout(() => {
+                                      setApplications((previous) => {
+                                        const next = previous.map((item) => (String(item.id) === savedId ? ({ ...item, proposal: { ...item.proposal, whatsappNumber: e164 } } as GigApplication) : item));
+                                        writeCachedGigApplications(next);
+                                        return next;
+                                      });
+                                    }, 4000);
+                                  }}
+                                />
                               ) : null}
 
                               {(() => {

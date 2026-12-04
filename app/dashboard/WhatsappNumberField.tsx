@@ -19,9 +19,12 @@ type Props = {
   onBlur?: () => void;
   /** The number came from the creator's last application. */
   prefilled?: boolean;
+  /** Hide the visible label when the surrounding card already says what this is. */
+  hideLabel?: boolean;
+  disabled?: boolean;
 };
 
-const WhatsappNumberField = forwardRef<HTMLInputElement, Props>(function WhatsappNumberField({ id, value, onChange, showError, onBlur, prefilled }, ref) {
+const WhatsappNumberField = forwardRef<HTMLInputElement, Props>(function WhatsappNumberField({ id, value, onChange, showError, onBlur, prefilled, hideLabel, disabled }, ref) {
   const parsed = parseWhatsappNumber(value.national, value.dial);
   const dial = DIAL_CODES.find((d) => d.code === value.dial);
   const error = showError && !parsed.ok ? parsed.error : null;
@@ -29,13 +32,14 @@ const WhatsappNumberField = forwardRef<HTMLInputElement, Props>(function Whatsap
 
   return (
     <div>
-      <label htmlFor={id} className="flex items-center gap-1.5 text-[12.5px] font-semibold text-[#616a64]">
+      <label htmlFor={id} className={hideLabel ? "sr-only" : "flex items-center gap-1.5 text-[12.5px] font-semibold text-[#616a64]"}>
         <span className="flex h-4 w-4 items-center justify-center rounded-[999px] bg-[#25d366] text-white" aria-hidden="true"><WhatsAppGlyph className="h-2.5 w-2.5" /></span>
         WhatsApp number
       </label>
       <div
         className={cx(
-          "mt-1.5 flex h-11 items-stretch overflow-hidden rounded-lg border bg-white transition focus-within:ring-2",
+          hideLabel ? "" : "mt-1.5",
+          "flex h-11 items-stretch overflow-hidden rounded-lg border bg-white transition focus-within:ring-2",
           error ? "border-[#e7a19a] focus-within:border-[#d03b3b] focus-within:ring-[#d03b3b]/15" : "border-[#d9ddd8] focus-within:border-[#7fa58c] focus-within:ring-[#2e7d4f]/20",
         )}
       >
@@ -47,6 +51,7 @@ const WhatsappNumberField = forwardRef<HTMLInputElement, Props>(function Whatsap
           <svg viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" className="pointer-events-none absolute right-1.5 h-3.5 w-3.5 text-[#8a928c]" aria-hidden="true"><path d="m5.5 8 4.5 4.5L14.5 8" strokeLinecap="round" strokeLinejoin="round" /></svg>
           <select
             aria-label="Country code"
+            disabled={disabled}
             value={value.dial}
             onChange={(event) => onChange({ ...value, dial: event.target.value })}
             className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
@@ -62,6 +67,7 @@ const WhatsappNumberField = forwardRef<HTMLInputElement, Props>(function Whatsap
           autoComplete="tel-national"
           value={value.national}
           maxLength={20}
+          disabled={disabled}
           placeholder={dial?.example ?? "Your number"}
           aria-invalid={!!error}
           aria-describedby={hintId}

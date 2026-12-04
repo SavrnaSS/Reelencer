@@ -1,4 +1,5 @@
 import "server-only";
+import { parseWhatsappNumber } from "@/lib/whatsappNumber";
 import { findGigHref } from "@/lib/routes";
 import { isContentPostingType, readStoredAccountSetup, redactProposal, type RemovedAccountRecord, type StoredAccountSetup } from "@/lib/accountSetup";
 import { ApiError, databaseError } from "@/lib/api/errors";
@@ -381,7 +382,12 @@ export async function applyApplicationUpdate(actor: ApplicationActor, id: string
   const prevDecoded = decodeWorkerName(prevRow.worker_name);
   const prevProposal = prevDecoded.proposal ?? {};
   const storedSetup = readStoredAccountSetup(prevProposal.accountSetup);
-  if (!actor.isAdmin) {
+  if (!actor.isAdmin && typeof updates.proposal?.whatsappNumber === "string") {
+    // Creators who applied before the number was asked for (or who changed numbers) add it to their own application.
+    const parsed = parseWhatsappNumber(updates.proposal.whatsappNumber);
+    if (!parsed.ok) throw new ApiError(400, parsed.error, "invalid_whatsapp_number");
+    updates = { status: prevRow.status, decidedAt: prevRow.decided_at, workerName: prevDecoded.workerName, proposal: { ...prevProposal, whatsappNumber: parsed.e164 } };
+  } else if (!actor.isAdmin) {
     if (updates.proposal?.groupJoinedConfirmed !== true || !prevProposal.whatsappLink) throw new ApiError(403, "Only the recruiter can review applications.");
     updates = { status: prevRow.status, decidedAt: prevRow.decided_at, workerName: prevDecoded.workerName, proposal: { ...prevProposal, groupJoinedConfirmed: true, groupJoinedConfirmedAt: new Date().toISOString() } };
   } else if (updates.status && !["Applied", "Pending", "Accepted", "Rejected"].includes(updates.status)) throw new ApiError(400, "Invalid application status.");
