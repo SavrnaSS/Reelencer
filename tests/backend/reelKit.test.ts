@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { DEFAULT_REEL_KIT, REEL_KIT_COMPANY, TAKE_TIMELINE, demoPayoutBatches, demoWalletHref, encodeReelKit, isReelKitCompany, parseDemoWallet, parseCompanyReelKit, parseReelKit, reelKitRequirementsForCompany, reelShots, sanitizeReelKit, withReelKit } from "../../lib/reelKit";
+import { DEFAULT_REEL_KIT, REEL_KIT_COMPANY, REEL_KIT_COMPANIES, TAKE_TIMELINE, demoPayoutBatches, demoWalletHref, encodeReelKit, isReelKitCompany, parseDemoWallet, parseCompanyReelKit, parseReelKit, reelKitRequirementsForCompany, reelShots, sanitizeReelKit, withReelKit } from "../../lib/reelKit";
 import { parseGigBriefAssets, splitBriefMediaLines, withReelExample } from "../../lib/gigBriefMedia";
 import { summarizePayoutBatches } from "../../lib/creatorEarnings";
 
@@ -17,14 +17,14 @@ test("reel kit round-trips through the private media list and stays out of refer
   assert.deepEqual(withReelKit(lines, null), [picture]);
 });
 
-test("only an exact Reelencer company name can render a reel kit, ignoring case and surrounding spaces", () => {
+test("only an exact Reelencer brand name can render a reel kit, ignoring case and surrounding spaces", () => {
   const configured = { ...DEFAULT_REEL_KIT, approved: 50898.47, paidOut: 29310.2 };
   const requirements = [`Media::${encodeReelKit(configured)}`];
-  for (const company of [REEL_KIT_COMPANY, "reelencer", " REELENCER ", "\tReelencer\n"]) {
+  for (const company of [REEL_KIT_COMPANY, ...REEL_KIT_COMPANIES, "reelencer", " REELENCER ", "\tReelencer\n", "reelencer lite", "  REELENCER LITE "]) {
     assert.equal(isReelKitCompany(company), true);
     assert.deepEqual(parseCompanyReelKit(company, requirements), configured);
   }
-  for (const company of [undefined, null, "", 17, {}, "Another brand", "Reelencer Studio", "My Reelencer", "Reel encer", "Reelencer.com", "GIG-MGMPU"]) {
+  for (const company of [undefined, null, "", 17, {}, "Another brand", "Reelencer Studio", "My Reelencer", "Reelencer Lite Pro", "ReelencerLite", "Reelencer  Lite", "Reel encer", "Reelencer.com", "GIG-MGMPU"]) {
     assert.equal(isReelKitCompany(company), false);
     assert.equal(parseCompanyReelKit(company, requirements), null);
   }

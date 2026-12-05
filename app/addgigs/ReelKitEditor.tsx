@@ -79,7 +79,7 @@ export default function ReelKitEditor({ company, kit, onChange, onUploadExample,
         <span className="min-w-0">
           <span className="block text-xs font-semibold text-slate-800">Reel kit · demo wallet screen</span>
           <span className="mt-0.5 block text-[11px] leading-4 text-slate-500">
-            Available for Reelencer gigs. Approved creators get this gig&apos;s shot list, demo wallet figures, caption ideas and example reel.
+            Available for Reelencer and Reelencer Lite gigs. Approved creators get this gig&apos;s shot list, demo wallet figures, caption ideas and example reel.
           </span>
         </span>
       </label>

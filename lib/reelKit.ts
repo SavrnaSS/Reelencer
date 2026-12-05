@@ -7,7 +7,10 @@ import { isSafeMediaUrl } from "./gigSamples";
 
 // Company matching is exact after trimming and case folding; similar brand names do not qualify.
 export const REEL_KIT_COMPANY = "Reelencer";
-export const isReelKitCompany = (company: unknown) => typeof company === "string" && company.trim().toLowerCase() === REEL_KIT_COMPANY.toLowerCase();
+/** Reelencer's own brands: each name must match exactly. */
+export const REEL_KIT_COMPANIES = [REEL_KIT_COMPANY, "Reelencer Lite"] as const;
+const REEL_KIT_COMPANY_KEYS = new Set<string>(REEL_KIT_COMPANIES.map((name) => name.toLowerCase()));
+export const isReelKitCompany = (company: unknown) => typeof company === "string" && REEL_KIT_COMPANY_KEYS.has(company.trim().toLowerCase());
 
 export type ReelKit = {
   screen: "wallet";
