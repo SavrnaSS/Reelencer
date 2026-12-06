@@ -10,6 +10,7 @@ import { resolveSyncConfig, type SyncConfig } from "@/lib/api/integrations";
 import { applyRename, comparablePlatformUserId, findRenamedHandle, recheckMissingAccounts, recordPlatformUserId } from "@/lib/api/socialIdentity";
 import { adaptiveSyncInterval, classifySyncError, ProfileIdentityChangedError, ProfileNotFoundError, retryDelayMs, SocialSyncError, storedSyncState, syncPriority, VIEWER_REFRESH_MS } from "@/lib/socialSyncSchedule";
 import { PROFILE_MISSING_CONFIRM_MS, recordMissingProfile } from "@/lib/accountProfileHealth";
+import { chooseReelHome, reelKey, sameProfile, type ReelHome } from "@/lib/reelIdentity";
 
 // Official API readers share the same durable queue as Instagram's public profile fallback.
 
@@ -169,10 +170,89 @@ export async function claimSyncAccounts(sb: Sb, config: SyncConfig, count = 2, a
 }
 
 /** Insert, retrying without the columns added by the auto-sync migration if it isn't applied yet. */
+/** Inserts a row, tolerating columns a pending migration hasn't added. False when it already existed. */
 async function insertTolerant(sb: Sb, table: string, row: Row, newColumns: string[]) {
   let { error } = await sb.from(table).insert(row);
   if (error?.code === MISSING_COLUMN) ({ error } = await sb.from(table).insert(Object.fromEntries(Object.entries(row).filter(([k]) => !newColumns.includes(k)))));
   if (error && error.code !== "23505") throw new Error(`Couldn't save synced data (${error.code ?? "unknown"}).`);
+  return !error;
+}
+
+const unknownColumn = (code?: string) => code === MISSING_COLUMN || code === "PGRST204";
+
+/** Every link of this account's profile (the same profile linked to other gigs), this one included. */
+async function profileHomes(sb: Sb, account: Row): Promise<ReelHome[]> {
+  const toLink = (row: Row) => ({
+    id: String(row.id), platform: String(row.platform), handle: String(row.handle), workerCode: String(row.worker_code),
+    platformUserId: String(row.platform_user_id ?? "") || undefined, status: String(row.status), linkedAt: String(row.linked_at), gigId: String(row.gig_id),
+  });
+  const self = toLink(account);
+  const { data, error } = await sb.from("linked_social_accounts").select("*").eq("worker_code", self.workerCode).limit(50);
+  if (error) throw new Error(`Couldn't read linked accounts (${error.code ?? "unknown"}).`);
+  const links = ((data ?? []) as Row[]).map(toLink).filter((link) => link.id === self.id || sameProfile(link, self));
+  if (!links.some((link) => link.id === self.id)) links.push(self);
+  if (links.length < 2) return links;
+  const { data: gigs } = await sb.from("gigs").select("id,title,company").in("id", [...new Set(links.map((link) => link.gigId))]);
+  const gigById = new Map(((gigs ?? []) as Row[]).map((gig) => [String(gig.id), gig]));
+  return links.map((link) => ({ ...link, gigTitle: String(gigById.get(link.gigId)?.title ?? ""), company: String(gigById.get(link.gigId)?.company ?? "") }));
+}
+
+/**
+ * Saves reels this sync found for the first time, each exactly once across the profile's links. A reel already
+ * tracked anywhere is left where it is (unless it waits under a link that has since been unlinked: then it moves to
+ * a live one). A new reel goes to the link chooseReelHome picks. Returns the reels saved on this account.
+ */
+export async function placeDiscoveredReels(sb: Sb, account: Row, discovered: ExternalPost[], source: "api" | "profile", now: Date): Promise<{ media: ExternalPost }[]> {
+  if (!discovered.length) return [];
+  const id = String(account.id);
+  const save = (accountId: string, media: ExternalPost) => insertTolerant(
+    sb,
+    "social_account_posts",
+    {
+      account_id: accountId,
+      url: media.url,
+      caption: media.caption ?? "",
+      posted_at: media.postedAt,
+      views: media.views ?? null,
+      views_captured_at: media.views !== undefined ? now.toISOString() : null,
+      views_source: media.views !== undefined ? media.viewsSource ?? source : null,
+      likes: media.likes ?? null,
+      comments: media.comments ?? null,
+      status: "submitted",
+      submitted_by_worker: false,
+      source,
+      external_id: media.externalId,
+    },
+    ["source", "external_id", "views_captured_at", "views_source"],
+  );
+  const { data: existing, error } = await sb.from("social_account_posts").select("id,account_id,status,removed_at,reel_key")
+    .in("reel_key", [...new Set(discovered.map((media) => reelKey(media.url)))]).is("duplicate_of", null);
+  if (error) {
+    if (!unknownColumn(error.code)) throw new Error(`Couldn't check for known reels (${error.code ?? "unknown"}).`);
+    // Before 202612060001: every link keeps its own copy, as it always did.
+    const placed: { media: ExternalPost }[] = [];
+    for (const media of discovered) if (await save(id, media)) placed.push({ media });
+    return placed;
+  }
+  const tracked = new Map(((existing ?? []) as Row[]).map((row) => [String(row.reel_key), row]));
+  const homes = await profileHomes(sb, account);
+  const placed: { media: ExternalPost }[] = [];
+  for (const media of discovered) {
+    const current = tracked.get(reelKey(media.url));
+    if (current) {
+      const holder = homes.find((home) => home.id === String(current.account_id));
+      if (holder?.status !== "unlinked" || current.status !== "submitted" || current.removed_at) continue;
+      const home = chooseReelHome(homes, media);
+      if (!home) continue;
+      const { error: moveError } = await sb.rpc("move_social_post", { p_post: String(current.id), p_account: home.id, p_by: "sync", p_note: "Its gig link was unlinked" });
+      // Someone else decided first (a review, a removal): leave it.
+      if (!moveError && home.id === id) placed.push({ media });
+      continue;
+    }
+    const home = chooseReelHome(homes, media) ?? homes.find((link) => link.id === id);
+    if (home && await save(home.id, media) && home.id === id) placed.push({ media });
+  }
+  return placed;
 }
 
 /** Counts never go down from a sync: a lower public reading leaves a higher saved (often manual) number alone. */
@@ -258,7 +338,8 @@ async function performSyncAccount(sb: Sb, account: Row, configOverride?: SyncCon
     // Only reels from the linking day on are discovered or refreshed; earlier ones are left as they are.
     const windowStart = trackingStart(String(account.linked_at));
     // Removed reels stay known (so they're never re-discovered) but are never refreshed or counted.
-    const inWindow = (post: Row) => !post.removed_at && reelTracking(post.posted_at ? String(post.posted_at) : undefined, String(account.linked_at)) !== "before_link";
+    // Copies that aren't counted (the same reel counted on another gig) stay known but frozen, like removed ones.
+    const inWindow = (post: Row) => !post.removed_at && !post.duplicate_of && reelTracking(post.posted_at ? String(post.posted_at) : undefined, String(account.linked_at)) !== "before_link";
     const tracked = [...posts].filter(inWindow).sort((a, b) => {
       const needsNumbers = (post: Row) => post.status === "submitted" && post.views == null;
       return Number(needsNumbers(b)) - Number(needsNumbers(a)) || Date.parse(String(a.views_captured_at ?? a.updated_at ?? "1970-01-01")) - Date.parse(String(b.views_captured_at ?? b.updated_at ?? "1970-01-01"));
@@ -291,6 +372,7 @@ async function performSyncAccount(sb: Sb, account: Row, configOverride?: SyncCon
     let viewsGained = 0;
     let viewsMeasured = false;
     let discoveredReel = false;
+    const discovered: ExternalPost[] = [];
     const latestViews = new Map(posts.filter(inWindow).map((post) => [String(post.id), post.views == null ? undefined : Number(post.views)]));
     for (const media of fetched.media) {
       // Older records can carry an API ID or stale alias. A matching permalink wins over that alias.
@@ -323,33 +405,18 @@ async function performSyncAccount(sb: Sb, account: Row, configOverride?: SyncCon
         if (effective.views === undefined) latestViews.delete(String(known.id));
         else latestViews.set(String(known.id), effective.views);
       } else if (media.postedAt && windowStart !== undefined && Date.parse(media.postedAt) >= windowStart && (accountPlatformFor(String(account.platform)).id !== "instagram" || media.url.includes('/reel/'))) {
-        // Posted for the gig after linking: track it automatically, pending the team's review for pay.
-        if (media.views !== undefined) {
-          viewsMeasured = true;
-          viewsGained += media.views;
-          latestViews.set(`new:${media.externalId}`, media.views);
-        }
-        await insertTolerant(
-          sb,
-          "social_account_posts",
-          {
-            account_id: id,
-            url: media.url,
-            caption: media.caption ?? "",
-            posted_at: media.postedAt,
-            views: media.views ?? null,
-            views_captured_at: media.views !== undefined ? now.toISOString() : null,
-            views_source: media.views !== undefined ? media.viewsSource ?? source : null,
-            likes: media.likes ?? null,
-            comments: media.comments ?? null,
-            status: "submitted",
-            submitted_by_worker: false,
-            source,
-            external_id: media.externalId,
-          },
-          ["source", "external_id", "views_captured_at", "views_source"],
-        );
-        discoveredReel = true;
+        // Posted after linking: tracked automatically, pending the team's review for pay. Placed below, once.
+        discovered.push(media);
+      }
+    }
+
+    // A reel counts once across every gig this profile is linked to: it's placed on one link (maybe this one).
+    for (const placed of await placeDiscoveredReels(sb, account, discovered, source, now)) {
+      discoveredReel = true;
+      if (placed.media.views !== undefined) {
+        viewsMeasured = true;
+        viewsGained += placed.media.views;
+        latestViews.set(`new:${placed.media.externalId}`, placed.media.views);
       }
     }
 

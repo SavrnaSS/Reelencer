@@ -4,7 +4,7 @@ import { authenticate } from "@/lib/api/auth";
 import { ApiError } from "@/lib/api/errors";
 import { NO_STORE_HEADERS } from "@/lib/api/gigApplications";
 import { withApi } from "@/lib/api/route";
-import { deleteSnapshot, removePost, restorePost, resumePostViews, recordSnapshot, recoveredAccountView, reviewPost, setAccountStatus, setPostCpm, setPostPayoutBasis, syncAccountNow, upsertPost } from "@/lib/api/socialAccounts";
+import { deleteSnapshot, moveSocialPost, removePost, restorePost, resumePostViews, recordSnapshot, recoveredAccountView, reviewPost, setAccountStatus, setPostCpm, setPostPayoutBasis, syncAccountNow, upsertPost } from "@/lib/api/socialAccounts";
 import { reportMissingAccountProfile, restoreAccountProfile } from "@/lib/api/accountProfileRecovery";
 import { checkAdminRename, renameLinkedAccountByAdmin } from "@/lib/api/socialIdentity";
 import { resolveSyncConfig } from "@/lib/api/integrations";
@@ -70,6 +70,8 @@ const actions = z.discriminatedUnion("action", [
   // "delete_post" is the older name for removing a reel; both keep a tombstone.
   z.object({ action: z.enum(["remove_post", "delete_post"]), id: z.uuid(), reason: z.string().max(300).optional(), silent: z.boolean().optional() }),
   z.object({ action: z.literal("restore_post"), id: z.uuid() }),
+  // Count a reel for another gig the same profile is linked to (only before it earns).
+  z.object({ action: z.literal("move_post"), id: z.uuid(), accountId: z.uuid() }),
   z.object({ action: z.literal("status"), accountId: z.uuid(), status: z.enum(["active", "paused", "unlinked"]) }),
   z.object({ action: z.literal("removal_preview"), accountId: z.uuid() }),
   z.object({
@@ -122,6 +124,8 @@ export const POST = withApi({ auth: "admin", rateLimit: 120 }, async (req) => {
       return NextResponse.json(await removePost(actor.user.id, body.id, body.reason, body.silent), { headers: NO_STORE_HEADERS });
     case "restore_post":
       return NextResponse.json({ post: await restorePost(body.id) }, { headers: NO_STORE_HEADERS });
+    case "move_post":
+      return NextResponse.json(await moveSocialPost(actor.user.id, body.id, body.accountId), { headers: NO_STORE_HEADERS });
     case "set_cpm":
       return NextResponse.json(await setPostCpm(actor.user.id, body.id, { rateINR: body.rateINR, reasons: body.reasons, note: body.note, afterViews: body.afterViews, fromNow: body.fromNow }), { headers: NO_STORE_HEADERS });
     case "set_payout_basis":

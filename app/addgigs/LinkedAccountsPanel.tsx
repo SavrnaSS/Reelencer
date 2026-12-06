@@ -39,7 +39,8 @@ import {
 } from "@/lib/socialAnalytics";
 import MetricChart from "../dashboard/MetricChart";
 import AutoSyncCard from "./AutoSyncCard";
-import ReelList from "./ReelList";
+import ReelList, { type CountedReelHome } from "./ReelList";
+import { profileSiblings } from "@/lib/reelIdentity";
 import { countedReels, trackingStartInput } from "@/lib/reelTracking";
 import { summarizeAccountEarnings } from "@/lib/creatorEarnings";
 
@@ -52,12 +53,13 @@ import { Banner, ConfirmDialog, EmptyState, ICONS, Icon, SectionLabel, Spinner, 
 // Admin: every account linked after Content Posting screening. The team logs in, reads the platform's insights and
 // records them here as check-ins; creators see the result in Dashboard → Accounts.
 
-type Filter = "all" | "attention" | "due" | "reels" | "active" | "paused" | "unlinked";
-const FILTERS: { id: Filter; label: string }[] = [
+type Filter = "all" | "attention" | "due" | "reels" | "twice" | "active" | "paused" | "unlinked";
+const FILTERS: { id: Filter; label: string; hideEmpty?: boolean }[] = [
   { id: "all", label: "All" },
   { id: "attention", label: "Profile verification" },
   { id: "due", label: "Check-in due" },
   { id: "reels", label: "Reels to review" },
+  { id: "twice", label: "Counted twice", hideEmpty: true },
   { id: "active", label: "Active" },
   { id: "paused", label: "Paused" },
   { id: "unlinked", label: "Unlinked" },
@@ -74,6 +76,9 @@ const isDue = (account: LinkedSocialAccount, now: number) => {
 };
 /** Reels waiting for review inside the account's tracking window. */
 const toReview = (account: LinkedSocialAccount) => countedReels(account.posts, account.linkedAt).filter((p) => p.status === "submitted").length;
+/** Approved copies of a reel that also counts on another gig (saved twice before one-count-per-reel). */
+const countedTwice = (account: LinkedSocialAccount) => account.posts.filter((p) => p.duplicateOf && p.status === "approved" && !p.removedAt).length;
+const gigLabel = (account: LinkedSocialAccount) => account.gigTitle ?? account.gigId;
 const localInput = (date: Date) => new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
 
 async function adminPost<T>(body: Record<string, unknown>): Promise<T> {
@@ -403,6 +408,10 @@ function AccountDetail({
   onChange,
   onBack,
   onRemoved,
+  siblings = [],
+  onOpenAccount,
+  onMoved,
+  locateCounted,
 }: {
   account: LinkedSocialAccount;
   now: number;
@@ -410,6 +419,12 @@ function AccountDetail({
   onChange: (next: LinkedSocialAccount) => void;
   onBack?: () => void;
   onRemoved: (result: RemovalResult) => void;
+  /** The same profile linked to other gigs. */
+  siblings?: LinkedSocialAccount[];
+  onOpenAccount?: (accountId: string) => void;
+  /** A reel now counts for another gig: both accounts change. */
+  onMoved?: (post: SocialPost, fromAccountId: string, toAccountId: string) => void;
+  locateCounted?: (postId: string) => CountedReelHome | undefined;
 }) {
   const platform = accountPlatformFor(account.platform);
   const [chartMetric, setChartMetric] = useState<SnapshotMetric>("followers");
@@ -565,6 +580,32 @@ function AccountDetail({
 
       <div className="space-y-5 p-4 sm:p-5">
         {error ? <Banner tone="danger" onDismiss={() => setError(null)}>{error}</Banner> : null}
+        {siblings.length ? (
+          <div className="flex items-start gap-2.5 rounded-[12px] border border-[#dbe4f0] bg-[#f4f8fc] px-3.5 py-2.5 text-[12.5px] leading-5 text-[#22405f]">
+            <Icon d={ICONS.copy} className="mt-0.5 h-4 w-4 shrink-0 text-[#1f5fa8]" />
+            <div className="min-w-0">
+              <p>
+                <span className="font-semibold">@{account.handle} is linked to {siblings.length + 1} gigs.</span> Each reel counts once, on one gig. New reels go to the gig whose brand the caption names, otherwise to the gig linked most recently before the reel went live. Use <span className="font-semibold">Count for…</span> on a reel to change that before it earns.
+              </p>
+              <div className="mt-1.5 flex flex-wrap gap-1.5">
+                {siblings.map((sibling) => (
+                  <button
+                    key={sibling.id}
+                    type="button"
+                    onClick={() => onOpenAccount?.(sibling.id)}
+                    className="inline-flex min-h-8 max-w-full items-center gap-1.5 rounded-[999px] border border-[#c9d8ea] bg-white px-2.5 text-[11.5px] font-semibold text-[#1f4a73] transition hover:bg-[#eaf2fb] focus-visible:outline-2 focus-visible:outline-[#1f5fa8]"
+                    title={`Open @${sibling.handle} for ${gigLabel(sibling)}`}
+                  >
+                    <span className="truncate">{gigLabel(sibling)}</span>
+                    {sibling.status !== "active" ? <span className="shrink-0 font-medium text-[#6b746e]">· {sibling.status}</span> : null}
+                    {toReview(sibling) ? <span className="shrink-0 rounded-full bg-[#fdf1dc] px-1.5 text-[10.5px] text-[#9a5b00]">{toReview(sibling)}</span> : null}
+                    <Icon d={ICONS.chevronRight} className="h-3 w-3 shrink-0" />
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        ) : null}
         {needsProfileRecovery(account) ? <LinkedAccountRecovery key={account.profileHealth?.recovery?.submittedAt ?? account.id} account={account} admin onChange={next => onChange(next)} /> : null}
         {due ? (
           <div className="flex items-start gap-2 rounded-[12px] border border-[#ecd8a8] bg-[#fff8e8] px-3.5 py-2.5 text-[12.5px] text-[#6b4a05]">
@@ -697,6 +738,15 @@ function AccountDetail({
                 replacePost(outcome.post);
                 return { ok: true as const };
               }}
+              moveTargets={siblings.map((sibling) => ({ id: sibling.id, label: gigLabel(sibling), status: sibling.status }))}
+              onMove={onMoved ? async (post, accountId) => {
+                const outcome = await reelAction<{ post: SocialPost; fromAccountId: string; toAccountId: string }>(post.id, { action: "move_post", id: post.id, accountId });
+                if ("error" in outcome) return outcome;
+                onMoved(outcome.post, outcome.fromAccountId, outcome.toAccountId);
+                return { ok: true as const };
+              } : undefined}
+              locateCounted={locateCounted}
+              onOpenAccount={onOpenAccount}
             />
           ) : !postEditor ? (
             <p className="mt-2 rounded-[12px] border border-dashed border-[#e3e5e1] px-3.5 py-3 text-[12.5px] text-[#7a827c]">No reels recorded yet. Add each reel the creator posts with its views and interactions.</p>
@@ -877,6 +927,7 @@ export default function LinkedAccountsPanel({ isDesktop, adminId }: { isDesktop:
       attention: list.filter(needsProfileRecovery).length,
       due: list.filter((a) => isDue(a, now)).length,
       reels: list.filter((a) => toReview(a) > 0).length,
+      twice: list.filter((a) => countedTwice(a) > 0).length,
       active: list.filter((a) => a.status === "active").length,
       paused: list.filter((a) => a.status === "paused").length,
       unlinked: list.filter((a) => a.status === "unlinked").length,
@@ -895,7 +946,9 @@ export default function LinkedAccountsPanel({ isDesktop, adminId }: { isDesktop:
             ? isDue(a, now)
             : filter === "reels"
               ? toReview(a) > 0
-              : a.status === filter,
+              : filter === "twice"
+                ? countedTwice(a) > 0
+                : a.status === filter,
       )
       .filter((a) => !text || [a.handle, a.gigTitle, a.company, a.workerCode, a.platform].some((v) => String(v ?? "").toLowerCase().includes(text)))
       // Most overdue first, so the queue doubles as a to-do list.
@@ -924,6 +977,34 @@ export default function LinkedAccountsPanel({ isDesktop, adminId }: { isDesktop:
       accounts: (previous?.accounts ?? accounts ?? []).map(account => account.id === next.id ? next : account),
       screenshotReader: previous?.screenshotReader ?? screenshotReader,
     }));
+  };
+
+  // The same profile linked to several gigs, and where each reel is counted: one reel counts once.
+  const siblingsById = useMemo(() => profileSiblings(accounts ?? []), [accounts]);
+  const postHomes = useMemo(() => {
+    const homes = new Map<string, LinkedSocialAccount>();
+    for (const account of accounts ?? []) for (const post of account.posts) homes.set(post.id, account);
+    return homes;
+  }, [accounts]);
+  const locateCounted = useCallback((postId: string): CountedReelHome | undefined => {
+    const home = postHomes.get(postId);
+    return home ? { accountId: home.id, label: `@${home.handle} · ${gigLabel(home)}` } : undefined;
+  }, [postHomes]);
+  const moved = (post: SocialPost, fromId: string, toId: string) => {
+    window.dispatchEvent(new Event("admin-overview-refresh"));
+    invalidateCollectionSync();
+    updateSaved(previous => linkedAccountsData({
+      accounts: (previous?.accounts ?? accounts ?? []).map(account =>
+        account.id === fromId ? { ...account, posts: account.posts.filter(p => p.id !== post.id) }
+        : account.id === toId ? { ...account, posts: [post, ...account.posts.filter(p => p.id !== post.id)] }
+        : account),
+      screenshotReader: previous?.screenshotReader ?? screenshotReader,
+    }));
+  };
+  const openAccount = (id: string) => {
+    // Show it even when the current filter or search would hide it.
+    if (!visible.some((account) => account.id === id)) { setFilter("all"); setQuery(""); }
+    select(id);
   };
 
   const select = (id: string) => {
@@ -975,7 +1056,7 @@ export default function LinkedAccountsPanel({ isDesktop, adminId }: { isDesktop:
 
       <div className={`${cardClass} flex flex-col gap-2.5 p-2.5 xl:flex-row xl:items-center`}>
         <div className="dashboard-chip-scroller flex min-w-0 gap-1 overflow-x-auto">
-          {FILTERS.map((f) => (
+          {FILTERS.filter((f) => !f.hideEmpty || counts[f.id] > 0 || filter === f.id).map((f) => (
             <button
               key={f.id}
               type="button"
@@ -987,7 +1068,7 @@ export default function LinkedAccountsPanel({ isDesktop, adminId }: { isDesktop:
             >
               {f.label}
               <span
-                className={`rounded-full px-1.5 text-[10.5px] tabular-nums ${filter === f.id ? "bg-white/20" : (f.id === "due" || f.id === "reels") && counts[f.id] ? "bg-[#fdf1dc] text-[#9a5b00]" : "bg-[#eef0ed]"}`}
+                className={`rounded-full px-1.5 text-[10.5px] tabular-nums ${filter === f.id ? "bg-white/20" : f.id === "twice" && counts[f.id] ? "bg-[#fdf0ef] text-[#b42318]" : (f.id === "due" || f.id === "reels") && counts[f.id] ? "bg-[#fdf1dc] text-[#9a5b00]" : "bg-[#eef0ed]"}`}
               >
                 {accounts === null ? "–" : counts[f.id]}
               </span>
@@ -1042,6 +1123,11 @@ export default function LinkedAccountsPanel({ isDesktop, adminId }: { isDesktop:
                           ) : null}
                           {account.gigTitle ?? account.gigId}
                         </span>
+                        {siblingsById.get(account.id)?.length ? (
+                          <span className="shrink-0 rounded-full bg-[#eaf2fb] px-1.5 text-[10.5px] font-semibold text-[#1f4a73]" title="This profile is linked to several gigs; each reel counts once">
+                            {(siblingsById.get(account.id)?.length ?? 0) + 1} gigs
+                          </span>
+                        ) : null}
                         <SocialSyncStatus account={account} now={now} compact />
                       </span>
                     </span>
@@ -1052,7 +1138,7 @@ export default function LinkedAccountsPanel({ isDesktop, adminId }: { isDesktop:
           </ul>
           <div ref={detailRef} className="min-w-0 scroll-mt-20">
             {selected ? (
-              <AccountDetail key={selected.id} account={selected} now={now} screenshotReader={screenshotReader} onChange={update} onRemoved={removeFromList} onBack={isDesktop ? undefined : () => setSelectedId(null)} />
+              <AccountDetail key={selected.id} account={selected} now={now} screenshotReader={screenshotReader} onChange={update} onRemoved={removeFromList} onBack={isDesktop ? undefined : () => setSelectedId(null)} siblings={siblingsById.get(selected.id) ?? []} onOpenAccount={openAccount} onMoved={moved} locateCounted={locateCounted} />
             ) : (
               <p className="hidden rounded-[14px] border border-dashed border-[#e3e5e1] px-4 py-10 text-center text-[13px] text-[#7a827c] xl:block">Select an account to record its numbers.</p>
             )}

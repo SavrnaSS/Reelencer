@@ -71,6 +71,9 @@ export function databaseError(error: { code?: string; message?: string } | null)
       cpm_note_too_long: [400, "Keep the note to the creator under 300 characters."],
       reel_before_link: [409, "This reel went live before the account was linked. Only reels posted from the day it was linked can be approved."],
       payout_basis_not_plan: [409, "This reel is already paid per 1,000 views. Only reels on a base-pay plan can be switched to CPM."],
+      reel_counted_elsewhere: [409, "This reel is already counted on another gig. Each reel counts once."],
+      reel_already_reviewed: [409, "Only reels that haven't earned anything can move to another gig. This one has been approved or paid."],
+      reel_move_other_profile: [409, "A reel can only move to another gig the same profile is linked to."],
       payout_basis_no_plan: [409, "The plan this reel was on is no longer known, so it can't be switched back. Refresh and check the creator's plan."],
     };
     const match = messages[error.message ?? ""];

@@ -18,6 +18,7 @@ import { readProfileHealth } from "@/lib/accountProfileHealth";
 import { countedReels, reelTracking, trackingStartLabel } from "@/lib/reelTracking";
 import { profileRecoveryCode } from "./accountProfileRecovery";
 import { readSocialPostWalletCredit, readSocialAccountWalletCredits } from "@/lib/socialWallet";
+import { reelKey, sameProfile, type ProfileLink } from "@/lib/reelIdentity";
 
 type Row = Record<string, unknown>;
 type Sb = ReturnType<typeof supabaseAdmin>;
@@ -69,6 +70,7 @@ const toPost = (r: Row): SocialPost => ({
   ...(() => { const cpmAdjustment = readCpmAdjustment(r); return cpmAdjustment ? { cpmAdjustment } : {}; })(),
   ...(() => { const payoutBasis = readPayoutBasis(r); return payoutBasis ? { payoutBasis } : {}; })(),
   ...(r.removed_at ? { removedAt: String(r.removed_at), removalReason: str(r.removal_reason), ...(r.removal_silent ? { removedSilently: true } : {}) } : {}),
+  ...(r.duplicate_of ? { duplicateOf: String(r.duplicate_of) } : {}),
 });
 
 const toSync = (r: Row, config: SyncConfig): SyncState => {
@@ -264,7 +266,8 @@ async function hydrate(sb: Sb, rows: Row[], audience: Audience): Promise<LinkedS
       snapshots: [...(snapshotsByAccount.get(String(r.id)) ?? [])].reverse().map(toSnapshot),
       posts: (() => {
         const own = (postsByAccount.get(String(r.id)) ?? []).map(post => toPost({ ...post, wallet_credit: postWallet.get(String(post.id)) }));
-        return audience === "creator" ? countedReels(own, String(r.linked_at)) : own;
+        // A copy that isn't counted is invisible to creators, unless it already earned (the team resolves those).
+        return audience === "creator" ? countedReels(own, String(r.linked_at)).filter(post => !post.duplicateOf || post.status === "approved") : own;
       })(),
     };
   });
@@ -420,6 +423,29 @@ export type PostInput = {
   pinViews?: boolean;
 };
 
+const profileLink = (row: Row): ProfileLink => ({
+  id: String(row.id), platform: String(row.platform), handle: String(row.handle), workerCode: String(row.worker_code), platformUserId: str(row.platform_user_id),
+});
+const gigName = (account: Row) => (str(account.gig_title) ? `“${String(account.gig_title)}”` : "another gig");
+
+/**
+ * Where a reel is counted on Reelencer, whichever account and link form it was saved under: its counted record and
+ * that record's account (with the gig's title). Null when it isn't tracked; undefined before 202612060001.
+ */
+async function countedReel(sb: Sb, url: string): Promise<{ post: Row; account: Row } | null | undefined> {
+  const { data, error } = await sb.from("social_account_posts").select("*").eq("reel_key", reelKey(url)).is("duplicate_of", null).maybeSingle();
+  if (missingColumn(error?.code)) return undefined;
+  databaseError(error);
+  if (!data) return null;
+  const { data: account, error: accountError } = await sb.from("linked_social_accounts").select("*").eq("id", String(data.account_id)).maybeSingle();
+  databaseError(accountError);
+  if (!account) return null;
+  const { data: gig } = await sb.from("gigs").select("title").eq("id", String(account.gig_id)).maybeSingle();
+  return { post: data as Row, account: { ...(account as Row), gig_title: gig?.title } };
+}
+
+const COUNTED_ELSEWHERE = "This reel is already counted on another gig. Each reel counts once.";
+
 /** Adds a reel, or updates its numbers when the same link is entered again. */
 export async function upsertPost(actorId: string, input: PostInput) {
   const sb = supabaseAdmin();
@@ -430,6 +456,17 @@ export async function upsertPost(actorId: string, input: PostInput) {
   // select("*") so this still works before the pinned-views migration adds its columns.
   const { data: current } = await sb.from("social_account_posts").select("*").eq("account_id", input.accountId).eq("url", input.url.trim()).maybeSingle();
   if (current?.removed_at) throw new ApiError(409, "This reel was removed. Restore it from the Removed tab instead.", "reel_removed");
+  if (!current) {
+    // One reel, one record: the same reel under another link form, or on another gig, is updated where it is.
+    const counted = await countedReel(sb, input.url);
+    if (counted && String(counted.post.account_id) === input.accountId) {
+      throw new ApiError(409, `This reel is already on this account as ${String(counted.post.url)}. Update that entry instead.`, "reel_counted_elsewhere");
+    }
+    if (counted) {
+      const movable = counted.post.status !== "approved" && !counted.post.removed_at;
+      throw new ApiError(409, `This reel already counts on @${String(counted.account.handle)} for ${gigName(counted.account)}. Each reel counts once: open that account to update it${movable ? ", or use Move there to count it for this gig" : ""}.`, "reel_counted_elsewhere");
+    }
+  }
   // Saving the form without touching views (e.g. fixing a caption) keeps the existing reading's time and source.
   const viewsUnchanged = input.views !== undefined && current?.views != null && Number(current.views) === input.views && !!current.views_captured_at;
   const { data, error } = await sb.rpc("save_social_post_with_wallet", {
@@ -447,10 +484,24 @@ export async function upsertPost(actorId: string, input: PostInput) {
       ...(input.status ? { status: input.status } : {}),
     },
   });
+  if (error?.code === "23505") throw new ApiError(409, COUNTED_ELSEWHERE, "reel_counted_elsewhere");
   requireWalletCreditSchema(error);
   databaseError(error);
   if (!data?.post) throw new ApiError(503, "The reel could not be saved. Refresh and try again.", "wallet_credit_unavailable");
   return hydratedWalletPost(sb, data.post as Row);
+}
+
+/**
+ * Counts a reel for another gig the same profile is linked to. Only before it earns: it returns to review there.
+ * Answers with the moved reel and the account it left, so both can be updated on screen.
+ */
+export async function moveSocialPost(actorId: string, postId: string, accountId: string) {
+  const sb = supabaseAdmin();
+  const { data, error } = await sb.rpc("move_social_post", { p_post: postId, p_account: accountId, p_by: "admin", p_actor: actorId, p_note: "" });
+  if (["PGRST202", "42883"].includes(error?.code ?? "")) throw new ApiError(503, "Moving reels between gigs needs the database update 202612060001_one_count_per_reel.sql.", "schema_outdated");
+  databaseError(error);
+  if (!data?.post) throw new ApiError(503, "The move could not be confirmed. Refresh and try again.");
+  return { post: await hydratedWalletPost(sb, data.post as Row), fromAccountId: String(data.from), toAccountId: accountId };
 }
 
 
@@ -571,7 +622,7 @@ function assertInWindow(postedAt: string, account: Row) {
 }
 
 async function requireCreatorAccount(sb: Sb, accountId: string, aliases: string[]) {
-  const { data, error } = await sb.from("linked_social_accounts").select("id,status,platform,handle,worker_code,linked_at").eq("id", accountId).maybeSingle();
+  const { data, error } = await sb.from("linked_social_accounts").select("*").eq("id", accountId).maybeSingle();
   databaseError(error);
   if (!data || !aliases.includes(String(data.worker_code))) throw new ApiError(404, "Linked account not found.");
   return data as Row;
@@ -605,6 +656,10 @@ export async function submitCreatorReel(aliases: string[], input: { accountId: s
     throw new ApiError(409, existing.removal_reason ? `${REMOVED_MESSAGE} Reason: ${String(existing.removal_reason)}` : REMOVED_MESSAGE, "reel_removed");
   }
   if (!existing && posts.filter(post => post.status === "submitted").length >= MAX_PENDING_REELS) throw new ApiError(429, "You have a lot of reels waiting for review. Try again once the team catches up.");
+  if (!existing) {
+    const moved = await claimCountedReel(sb, aliases, account, url);
+    if (moved) return moved;
+  }
 
   let fetched: ProfilePost | undefined;
   if (platform.id === "instagram") {
@@ -661,11 +716,39 @@ export async function submitCreatorReel(aliases: string[], input: { accountId: s
     // Automatic discovery or another tab may have inserted it during the public read.
     const concurrent = findExisting(await loadPosts());
     if (concurrent) return refreshExisting(concurrent);
-    throw new ApiError(409, DUPLICATE_MESSAGE, "conflict");
+    throw new ApiError(409, COUNTED_ELSEWHERE, "reel_counted_elsewhere");
   }
   if (error?.code === MISSING_COLUMN) throw new ApiError(503, "Reel submissions aren't switched on yet.", "schema_outdated");
   databaseError(error);
   return result(data as Row, false);
+}
+
+/**
+ * A reel the creator adds that's already counted under another account. Their own profile, linked to another gig,
+ * with the reel still waiting for review: the creator knows which gig it was made for, so it moves here. Anything
+ * else is refused, naming the gig it counts for only when it's the creator's own.
+ */
+async function claimCountedReel(sb: Sb, aliases: string[], account: Row, url: string) {
+  const counted = await countedReel(sb, url);
+  if (!counted || String(counted.post.account_id) === String(account.id)) return null;
+  const { post, account: holder } = counted;
+  if (!aliases.includes(String(holder.worker_code)) || post.removal_silent) throw new ApiError(409, DUPLICATE_MESSAGE, "conflict");
+  if (post.removed_at) throw new ApiError(409, post.removal_reason ? `${REMOVED_MESSAGE} Reason: ${String(post.removal_reason)}` : REMOVED_MESSAGE, "reel_removed");
+  const sameLinkedProfile = sameProfile(profileLink(holder), profileLink(account));
+  if (sameLinkedProfile && post.status === "submitted") {
+    const { data, error } = await sb.rpc("move_social_post", { p_post: String(post.id), p_account: String(account.id), p_by: "creator", p_note: "Added by the creator to this gig" });
+    if (!error && data?.post) {
+      return {
+        post: toPost(data.post as Row),
+        alreadyAdded: true,
+        message: `This reel was waiting for review under ${gigName(holder)}. It now counts for this gig instead: each reel counts for one gig.`,
+      };
+    }
+    // Reviewed in the meantime: fall through to the answer below.
+    const settled = ["reel_already_reviewed", "reel_counted_elsewhere"].includes(error?.message ?? "") || ["PGRST202", "42883"].includes(error?.code ?? "");
+    if (!settled) databaseError(error);
+  }
+  throw new ApiError(409, `This reel already counts for ${gigName(holder)}${sameLinkedProfile ? "" : ` on @${String(holder.handle)}`}. Each reel counts for one gig only.`, "reel_counted_elsewhere");
 }
 
 /** Creators can take back a reel the team hasn't reviewed yet (wrong link, deleted post). */

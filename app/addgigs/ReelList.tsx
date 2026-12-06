@@ -13,7 +13,18 @@ import { BulkBar, ConfirmDialog, ICONS, Icon, SelectAllCheckbox, Spinner, Status
 // (lib/reelTracking.ts); earlier ones sit in their own "Before linking" view and can't be approved. Removed reels
 // are hidden from creators and every count; they wait in the "Removed" view, where they can be restored.
 
-type StatusView = "tracked" | "submitted" | "approved" | "rejected" | "undated" | "before_link" | "removed";
+type StatusView = "tracked" | "submitted" | "approved" | "rejected" | "undated" | "before_link" | "twice" | "removed";
+
+/** Another gig the same profile is linked to: where a reel can be counted instead. */
+export type ReelMoveTarget = { id: string; label: string; status: string };
+/** Where a reel's counted record lives, for copies that aren't counted. */
+export type CountedReelHome = { accountId: string; label: string };
+
+/** Counted twice: a copy saved before one-count-per-reel that already earned, while the reel counts on another gig too. */
+const countedTwice = (post: SocialPost) => !!post.duplicateOf && post.status === "approved" && !post.removedAt;
+/** A reel can move to another gig until it earns: waiting for review, or rejected (often "not for this gig"). */
+const movable = (post: SocialPost) => !post.removedAt && !post.duplicateOf && post.status !== "approved"
+  && !post.walletCredit?.creditedINR && !post.walletCredit?.pendingClaimINR && !post.walletCredit?.consumedViews;
 type SourceView = "all" | "sync" | "creator" | "team";
 type PeriodView = "all" | "7" | "30";
 type SortKey = "review" | "newest" | "oldest" | "views" | "likes" | "updated";
@@ -49,6 +60,10 @@ export default function ReelList({
   onResumeViews,
   onSetCpm,
   onSetPayoutBasis,
+  moveTargets = [],
+  onMove,
+  locateCounted,
+  onOpenAccount,
 }: {
   account: LinkedSocialAccount;
   now: number;
@@ -64,6 +79,13 @@ export default function ReelList({
   onSetCpm?: (post: SocialPost, input: CpmInput) => Promise<{ ok: true; wallet?: CpmWalletResult } | Failure>;
   /** Moves a reel off the creator's base-pay plan onto plain CPM from its first view (`cpm`), or back (`plan`). */
   onSetPayoutBasis?: (post: SocialPost, basis: "cpm" | "plan", reason?: string) => Promise<{ ok: true; wallet?: PayoutBasisWalletResult } | Failure>;
+  /** The other gigs this profile is linked to. */
+  moveTargets?: ReelMoveTarget[];
+  /** Counts the reel for another of those gigs instead; it returns to review there. */
+  onMove?: (post: SocialPost, accountId: string) => Promise<{ ok: true } | Failure>;
+  /** Finds the account where a copy's counted record lives. */
+  locateCounted?: (postId: string) => CountedReelHome | undefined;
+  onOpenAccount?: (accountId: string) => void;
 }) {
   const [status, setStatus] = useState<StatusView>("tracked");
   const [source, setSource] = useState<SourceView>("all");
@@ -105,6 +127,7 @@ export default function ReelList({
       rejected: inWindow.filter((row) => row.post.status === "rejected").length,
       undated: inWindow.filter((row) => row.tracking === "undated").length,
       before_link: kept.length - inWindow.length,
+      twice: kept.filter((row) => countedTwice(row.post)).length,
       removed: rows.length - kept.length,
     } satisfies Record<StatusView, number>;
   }, [rows]);
@@ -116,6 +139,7 @@ export default function ReelList({
       if (status === "removed" ? !removed : removed) return false;
       if (status !== "removed" && (status === "before_link" ? tracking !== "before_link" : tracking === "before_link")) return false;
       if (status === "undated" && tracking !== "undated") return false;
+      if (status === "twice" && !countedTwice(post)) return false;
       if ((status === "submitted" || status === "approved" || status === "rejected") && post.status !== status) return false;
       if (source !== "all" && sourceOf(post) !== source) return false;
       if (cutoff && time(post.postedAt ?? post.createdAt) < cutoff) return false;
@@ -188,6 +212,25 @@ export default function ReelList({
     if ("error" in result) setRowErrors((current) => ({ ...current, [post.id]: { message: `Couldn't resume live views: ${result.error}`, retry: () => void resumeViews(post) } }));
   };
 
+  const liveTargets = moveTargets.filter((target) => target.status !== "unlinked");
+  const move = async (post: SocialPost, target: ReelMoveTarget) => {
+    const without = <T,>(record: Record<string, T>) => Object.fromEntries(Object.entries(record).filter(([id]) => id !== post.id)) as Record<string, T>;
+    if (!onMove) return;
+    setWorking((current) => new Set(current).add(post.id));
+    setRowErrors(without);
+    const result = await onMove(post, target.id);
+    setWorking((current) => {
+      const next = new Set(current);
+      next.delete(post.id);
+      return next;
+    });
+    if ("error" in result) {
+      setRowErrors((current) => ({ ...current, [post.id]: { message: `Couldn't move: ${result.error}`, retry: () => void move(post, target) } }));
+      return;
+    }
+    setNotice({ text: `Reel now counts for ${target.label} and waits for review there. It no longer counts here.`, tone: "ok" });
+  };
+
   const approveMany = async (targets: SocialPost[], report: (done: number) => void) => {
     const results = await runPool(targets, 3, (post) => review(post, "approved"), report);
     const failed = results.filter((ok) => !ok).length;
@@ -213,6 +256,7 @@ export default function ReelList({
     { id: "rejected", label: "Rejected" },
     { id: "undated", label: "No date", hideEmpty: true },
     { id: "before_link", label: "Before linking", hideEmpty: true },
+    { id: "twice", label: "Counted twice", hideEmpty: true },
     { id: "removed", label: "Removed" },
   ];
 
@@ -389,7 +433,7 @@ export default function ReelList({
           .filter((tab) => !tab.hideEmpty || counts[tab.id] > 0 || status === tab.id)
           .map((tab) => {
             const active = status === tab.id;
-            const warn = tab.id === "submitted" && counts.submitted > 0;
+            const warn = (tab.id === "submitted" && counts.submitted > 0) || (tab.id === "twice" && counts.twice > 0);
             return (
               <button
                 key={tab.id}
@@ -503,6 +547,7 @@ export default function ReelList({
                       </span>
                     ) : null}
                     {tracking === "undated" ? <StatusChip label="No date" tone="warning" /> : null}
+                    {post.duplicateOf && !removed ? <StatusChip label={countedTwice(post) ? "Counted twice" : "Not counted"} tone={countedTwice(post) ? "danger" : "neutral"} /> : null}
                   </div>
                   <div className="text-[11.5px] text-[#8a928c]">
                     {post.postedAt ? `Posted ${formatDate(post.postedAt)}` : "Posting date unknown"}
@@ -534,6 +579,21 @@ export default function ReelList({
                   ) : before ? (
                     <div className="mt-0.5 text-[11.5px] text-[#6b746e]">Not tracked: posted before {since}. Its views don&apos;t count towards pay.</div>
                   ) : null}
+                  {post.duplicateOf && !removed ? (() => {
+                    const home = locateCounted?.(post.duplicateOf);
+                    const where = home ? (
+                      onOpenAccount ? (
+                        <button type="button" className="font-semibold text-[#2b5d4a] underline-offset-2 hover:underline" onClick={() => onOpenAccount(home.accountId)}>{home.label}</button>
+                      ) : <span className="font-semibold">{home.label}</span>
+                    ) : "another gig";
+                    return countedTwice(post) ? (
+                      <div className="mt-1 rounded-[8px] bg-[#fdf0ef] px-2 py-1 text-[11.5px] leading-5 text-[#8a2a20]">
+                        The same reel also counts on {where}, and both copies were approved before duplicates were merged. Remove this copy to stop it counting twice; money already credited stays as it is.
+                      </div>
+                    ) : (
+                      <div className="mt-0.5 text-[11.5px] text-[#6b746e]">Same reel as one on {where}: it counts there, once.</div>
+                    );
+                  })() : null}
                   {post.viewsPinned && !removed ? (
                     <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-[#6b746e]">
                       <span className="inline-flex items-center gap-1 rounded-[6px] bg-[#eef4fc] px-1.5 py-px font-semibold text-[#1f5fa8]" title="The team's number. Automatic sync won't change it until live tracking is resumed.">
@@ -658,7 +718,7 @@ export default function ReelList({
                     </div>
                   </div>
                 ) : null}
-                <div className="flex gap-1">
+                <div className="flex flex-wrap gap-1">
                   {removed ? (
                     <button type="button" className={`${btnGhost} h-8 px-2.5 text-[12px]`} disabled={busy || !!progress} onClick={() => void restore([post])}>
                       {busy ? <Spinner className="border-[#1a201c]/20 border-t-[#1a201c]" /> : <Icon d={ICONS.undo} className="h-3.5 w-3.5" />}
@@ -666,6 +726,23 @@ export default function ReelList({
                     </button>
                   ) : (
                     <>
+                      {onMove && liveTargets.length && movable(post) && tracking !== "before_link" ? (
+                        <label className="relative inline-flex" title="Count this reel for another gig this profile is linked to">
+                          <span className="sr-only">Count this reel for another gig</span>
+                          <select
+                            value=""
+                            disabled={busy || !!progress}
+                            onChange={(e) => {
+                              const target = liveTargets.find((t) => t.id === e.target.value);
+                              if (target) void move(post, target);
+                            }}
+                            className={`${fieldClass} h-8 max-w-[11rem] py-0 pr-7 text-[12px] font-semibold`}
+                          >
+                            <option value="">Count for…</option>
+                            {liveTargets.map((target) => <option key={target.id} value={target.id}>{target.label}</option>)}
+                          </select>
+                        </label>
+                      ) : null}
                       {!before ? (
                         <button type="button" className={btnIcon} onClick={() => onEdit(post)} aria-label="Update numbers" title="Update numbers">
                           <Icon d={ICONS.refresh} />

@@ -12,10 +12,12 @@ function fakeDb(tables: Record<string, Row[]>, syncedMetrics?: (args: Row) => { 
     let op: 'select' | 'update' = 'select';
     let payload: Row = {};
     const filters: [string, unknown][] = [];
-    const rows = () => (tables[table] ?? []).filter((r) => filters.every(([k, v]) => r[k] === v));
+    const nulls: string[] = [];
+    const rows = () => (tables[table] ?? []).filter((r) => filters.every(([k, v]) => r[k] === v) && nulls.every((k) => r[k] == null));
     const q = {
       select: () => q,
       eq: (k: string, v: unknown) => (filters.push([k, v]), q),
+      is: (k: string) => (nulls.push(k), q),
       in: () => q,
       order: () => q,
       limit: () => q,
@@ -440,6 +442,48 @@ test('new reels are imported for review despite a full tracked list, and repeate
   assert.equal((await syncAccount(sb, account, cfg({}))).status,'ok');
   assert.equal(writes.filter(write=>write.table==='social_account_posts' && write.op==='insert').length,2);
   assert.equal(writes.some(write=>write.op==='update' && write.table==='social_account_posts' && 'status' in write.payload),false,'existing approvals and rejections remain intact');
+});
+
+test('a reel the same profile already counts on another gig is never added again; a new one lands on one gig', async () => {
+  const now = Date.now();
+  const published = Math.floor(now / 1000) - 30;
+  const linkedA = new Date(now - 3 * 86_400_000).toISOString();
+  const linkedB = new Date(now - 2 * 86_400_000).toISOString();
+  const tables: Record<string, Row[]> = {
+    social_account_snapshots: [],
+    // SHARED already counts on gig B; this sync runs for gig A.
+    social_account_posts: [{ id: 'shared-on-b', account_id: 'gig-b', url: 'https://www.instagram.com/reel/SHARED/', reel_key: 'ig:SHARED', status: 'submitted' }],
+    linked_social_accounts: [
+      { id: 'gig-a', gig_id: 'a', platform: 'Instagram', handle: 'creator', worker_code: 'WKR-1', status: 'active', linked_at: linkedA },
+      { id: 'gig-b', gig_id: 'b', platform: 'Instagram', handle: 'Creator', worker_code: 'WKR-1', status: 'active', linked_at: linkedB },
+      { id: 'someone-else', gig_id: 'c', platform: 'Instagram', handle: 'creator2', worker_code: 'WKR-1', status: 'active', linked_at: new Date(now - 60_000).toISOString() },
+    ],
+    gigs: [{ id: 'a', title: 'Gig A', company: 'Alpha' }, { id: 'b', title: 'Gig B', company: 'Bravo' }],
+  };
+  const { sb, writes } = fakeDb(tables);
+  const owner = { username: 'creator' };
+  const timeline = [
+    { shortcode: 'SHARED', is_video: true, owner, taken_at: published },
+    { shortcode: 'PLAIN', is_video: true, owner, taken_at: published },
+    { shortcode: 'BRANDED', is_video: true, owner, taken_at: published, edge_media_to_caption: { edges: [{ node: { text: 'My #Alpha haul' } }] } },
+  ];
+  globalThis.fetch = (async (input) => {
+    const url = String(input);
+    const code = new URL(url).pathname.split('/')[2];
+    const data = url.endsWith('/creator/') ? { user: { username: 'creator', follower_count: 123, media_count: 12 } } : url.endsWith('/creator/embed/')
+      ? { user: { username: 'creator', edge_followed_by: { count: 100 }, edge_owner_to_timeline_media: { count: 12, edges: timeline.map(node => ({ node })) } } }
+      : { shortcode: code, is_video: true, owner, video_view_count: 50, like_count: 3 };
+    return new Response(`<script type="application/json">${JSON.stringify(data)}</script>`, { headers: { 'content-type': 'text/html' } });
+  }) as typeof fetch;
+  const account = { ...tables.linked_social_accounts[0] };
+  assert.equal((await syncAccount(sb, account, cfg({}))).status, 'ok');
+  const inserted = writes.filter(write => write.table === 'social_account_posts' && write.op === 'insert');
+  const placed = Object.fromEntries(inserted.map(write => [String(write.payload.external_id), write.payload.account_id]));
+  assert.equal(placed['ig:SHARED'], undefined, 'already counted on gig B');
+  // No brand named: the gig linked most recently before it went live. The caption names gig A's brand.
+  assert.equal(placed['ig:PLAIN'], 'gig-b');
+  assert.equal(placed['ig:BRANDED'], 'gig-a');
+  assert.equal(inserted.length, Object.keys(placed).length);
 });
 
 test('a submitted reel waiting for counts is checked before older measured reels', async () => {

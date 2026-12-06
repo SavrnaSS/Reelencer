@@ -66,6 +66,11 @@ export type SocialPost = {
   cpmAdjustment?: CpmAdjustment;
   /** The team switched this reel off the creator's base-pay plan to plain CPM. */
   payoutBasis?: PayoutBasisSwitch;
+  /**
+   * The same reel is counted on another gig (record `duplicateOf`); this copy isn't. Only on copies saved twice
+   * before one-count-per-reel. Copies with money attached keep their status for the team to resolve. Admins only.
+   */
+  duplicateOf?: string;
 };
 
 /** Per-reel measurements are independent of the last successful profile check. */
