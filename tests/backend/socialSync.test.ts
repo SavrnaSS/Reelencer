@@ -78,13 +78,13 @@ test('public profiles refresh every five minutes and failed reads back off for t
   assert.equal(accountSyncDue({ ...account, platform: 'YouTube' }, now + 60_000, 3 * 3_600_000), false);
 });
 
-test('a single missing profile is rechecked; a repeated explicit absence unlinks it without deleting saved data', async () => {
-  globalThis.fetch = async () => new Response('Profile missing', { status: 404 });
+test('a single missing YouTube channel is rechecked and repeated explicit absence unlinks it', async () => {
+  globalThis.fetch = async () => Response.json({ items: [] });
   for (const confirmed of [false, true]) {
     const health = confirmed ? { status: 'suspected', missingChecks: 1, firstMissingAt: new Date(Date.now() - 360_000).toISOString() } : {};
-    const account = { id: `profile-missing-${confirmed}`, status: 'active', platform: 'Instagram', handle: 'creator', profile_health: health, last_synced_at: '2026-10-20T00:00:00Z' };
+    const account = { id: `profile-missing-${confirmed}`, status: 'active', platform: 'YouTube', handle: 'creator', profile_health: health, last_synced_at: '2026-10-20T00:00:00Z' };
     const { sb, writes } = fakeDb({ social_account_snapshots: [], social_account_posts: [] });
-    const result = await syncAccount(sb, account, cfg({}));
+    const result = await syncAccount(sb, account, cfg({ youtubeApiKey: 'test-key' }));
     assert.equal(result.errorCode, 'not_found');
     const update = writes.find(write => write.table === 'linked_social_accounts')!;
     assert.equal((update.payload.profile_health as Row).status, confirmed ? 'missing' : 'suspected');
@@ -92,6 +92,51 @@ test('a single missing profile is rechecked; a repeated explicit absence unlinks
     assert.equal(update.payload.last_synced_at, undefined);
     assert.equal(writes.filter(write => write.table !== 'linked_social_accounts').length, 0);
   }
+});
+
+test('repeated missing public Instagram reads flag the profile and keep its link active', async () => {
+  globalThis.fetch = async () => new Response('Profile missing', { status: 404 });
+  const { sb, writes } = fakeDb({ social_account_snapshots: [], social_account_posts: [] });
+  const health = { status: 'suspected', missingChecks: 1, firstMissingAt: new Date(Date.now() - 360_000).toISOString() };
+  const account = { id: 'instagram-public-missing', status: 'active', platform: 'Instagram', handle: 'creator', profile_health: health };
+  const result = await syncAccount(sb, account, cfg({}));
+  assert.equal(result.errorCode, 'not_found');
+  const update = writes.find(write => write.table === 'linked_social_accounts')!.payload;
+  assert.equal(update.status, undefined);
+  assert.equal((update.profile_health as Row).status, 'suspected');
+  assert.equal((update.profile_health as Row).missingChecks, 2);
+  assert.ok(Date.parse(String(update.next_sync_at)) - Date.now() > 30 * 60_000);
+});
+
+test('Instagram falls back to the saved identity in the embed when the main profile exposes a different ID', async () => {
+  const account = { id: 'same-instagram-id-alias', status: 'active', platform: 'Instagram', handle: 'creator', platform_user_id: '1234567890', profile_health: {} };
+  const db = fakeDb({ social_account_snapshots: [], social_account_posts: [] });
+  globalThis.fetch = async input => {
+    const path = new URL(String(input)).pathname;
+    const profile = path === '/creator/'
+      ? { username: 'creator', id: '17841420000000003', follower_count: 999, media_count: 1 }
+      : { username: 'creator', owner_id: '1234567890', followers_count: 73, posts_count: 0 };
+    return new Response(`<script type="application/json">${JSON.stringify(profile)}</script>`, { headers: { 'content-type': 'text/html' } });
+  };
+  assert.equal((await syncAccount(db.sb, account, cfg({}))).status, 'ok');
+  assert.equal(db.writes.find(write => write.table === 'social_account_snapshots')?.payload.followers, 73);
+  const saved = db.writes.find(write => write.table === 'linked_social_accounts')!.payload;
+  assert.equal(saved.external_id, account.platform_user_id);
+  assert.equal((saved.profile_health as Row).status, 'healthy');
+});
+
+test('an Instagram embed without identity evidence cannot rescue a conflicting profile read', async () => {
+  const account = { id: 'instagram-conflicting-id', status: 'active', platform: 'Instagram', handle: 'creator', platform_user_id: '1234567890',
+    profile_health: { status: 'suspected', missingChecks: 1, firstMissingAt: new Date(Date.now() - 360_000).toISOString() } };
+  const db = fakeDb({ social_account_snapshots: [], social_account_posts: [] });
+  globalThis.fetch = async input => {
+    const path = new URL(String(input)).pathname;
+    const page = path === '/creator/' ? '<script type="application/json">{"username":"creator","id":"9999999999","follower_count":9}</script>'
+      : '<meta name="description" content="9 Followers, 3 Following, 0 Posts (@creator)">';
+    return new Response(page, { headers: { 'content-type': 'text/html' } });
+  };
+  assert.equal((await syncAccount(db.sb, account, cfg({}))).errorCode, 'not_found');
+  assert.ok(db.writes.every(write => write.table === 'linked_social_accounts' && write.payload.status === undefined));
 });
 
 test('login walls, access failures and missing Meta eligibility never remove an account', async () => {

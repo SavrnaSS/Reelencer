@@ -6,7 +6,7 @@ import { NO_STORE_HEADERS } from "@/lib/api/gigApplications";
 import { withApi } from "@/lib/api/route";
 import { deleteSnapshot, moveSocialPost, removePost, restorePost, resumePostViews, recordSnapshot, recoveredAccountView, reviewPost, setAccountStatus, setPostCpm, setPostPayoutBasis, syncAccountNow, upsertPost } from "@/lib/api/socialAccounts";
 import { reportMissingAccountProfile, restoreAccountProfile } from "@/lib/api/accountProfileRecovery";
-import { checkAdminRename, renameLinkedAccountByAdmin } from "@/lib/api/socialIdentity";
+import { checkAdminRename, renameLinkedAccountByAdmin, restoreSavedAccountProfile } from "@/lib/api/socialIdentity";
 import { resolveSyncConfig } from "@/lib/api/integrations";
 import { CPM_REASON_IDS } from "@/lib/cpmAdjustments";
 import { REMOVAL_REASONS, listRemovedAccounts, removalPreview, removeLinkedAccount, unblockRemovedAccount } from "@/lib/api/linkedAccountRemoval";
@@ -19,6 +19,7 @@ const actions = z.discriminatedUnion("action", [
   z.object({ action: z.literal("rename_account"), accountId: z.uuid(), handle: z.string().trim().min(1).max(200), sameAccountConfirmed: z.literal(true) }),
   z.object({ action: z.literal("report_missing_profile"), accountId: z.uuid(), notFoundConfirmed: z.literal(true) }),
   z.object({ action: z.literal("restore_profile"), accountId: z.uuid(), ownershipConfirmed: z.literal(true), handle: z.string().min(1).max(120), submittedAt: z.string().min(1).max(40) }),
+  z.object({ action: z.literal("restore_saved_profile"), accountId: z.uuid(), sameAccountConfirmed: z.literal(true), handle: z.string().min(1).max(120), removedAt: z.string().min(1).max(40).nullable() }),
   z.object({
     action: z.literal("snapshot"),
     accountId: z.uuid(),
@@ -102,6 +103,8 @@ export const POST = withApi({ auth: "admin", rateLimit: 120 }, async (req) => {
       return NextResponse.json({ account: await recoveredAccountView(await reportMissingAccountProfile(actor.user.id, body.accountId, body.notFoundConfirmed), "admin") }, { headers: NO_STORE_HEADERS });
     case "restore_profile":
       return NextResponse.json({ account: await recoveredAccountView(await restoreAccountProfile(actor.user.id, body.accountId, body.ownershipConfirmed, body), "admin") }, { headers: NO_STORE_HEADERS });
+    case "restore_saved_profile":
+      return NextResponse.json({ account: await recoveredAccountView(await restoreSavedAccountProfile(actor.user.id, body.accountId, body.sameAccountConfirmed, body), "admin") }, { headers: NO_STORE_HEADERS });
     case "snapshot": {
       const { action: _action, ...input } = body;
       void _action;

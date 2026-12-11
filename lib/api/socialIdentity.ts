@@ -1,5 +1,6 @@
 import "server-only";
 import { accountPlatformFor, normalizeHandle } from "@/lib/accountSetup";
+import { readProfileHealth } from "@/lib/accountProfileHealth";
 import { canonicalInstagramReelUrl } from "@/lib/socialAnalytics";
 import { SocialSyncError } from "@/lib/socialSyncSchedule";
 import { supabaseAdmin } from "@/lib/supabaseAdmin";
@@ -112,9 +113,48 @@ export async function recordPlatformUserId(sb: Sb, accountId: string, platformUs
   return data === true;
 }
 
+async function restoreSavedProfile(sb: Sb, account: Row, proof: { actorId: string } | { verifiedId: string }) {
+  const { data, error } = await sb.rpc("restore_saved_social_profile", {
+    p_account: String(account.id), p_expected_handle: String(account.handle), p_expected_health: account.profile_health,
+    p_actor: "actorId" in proof ? proof.actorId : null, p_verified_id: "verifiedId" in proof ? proof.verifiedId : null,
+    p_default_profile_url: accountPlatformFor(String(account.platform)).profileUrl(String(account.handle)),
+  });
+  if (error?.code === "PGRST202" || error?.code === "42883") throw new ApiError(503, "Restoring saved links needs the latest database update.", "schema_outdated");
+  databaseError(error);
+  return data as Row;
+}
+
+export async function restoreSavedAccountProfile(actorId: string, accountId: string, confirmed: boolean, expected: { handle: string; removedAt: string | null }) {
+  if (!confirmed) throw new ApiError(400, "Open the saved profile and confirm it is the original account before restoring it.", "invalid_input");
+  const sb = supabaseAdmin();
+  const account = await loadAccount(sb, accountId);
+  const health = readProfileHealth(account.profile_health);
+  if (account.status !== "unlinked" || health?.status !== "missing"
+    || account.handle !== expected.handle || (health.removedAt ?? null) !== expected.removedAt) {
+    throw new ApiError(409, "This link changed. Refresh the account before restoring it.", "invalid_transition");
+  }
+  return restoreSavedProfile(sb, account, { actorId });
+}
+
+/** A public read must match the saved ID before restarting a link the sync marked missing. */
+export async function restoreVerifiedInstagramProfile(sb: Sb, account: Row, signal?: AbortSignal) {
+  const ownerId = comparablePlatformUserId(String(account.platform), "profile", String(account.platform_user_id ?? ""));
+  const health = account.profile_health as Row | undefined;
+  if (accountPlatformFor(String(account.platform)).id !== "instagram" || !ownerId || account.status !== "unlinked"
+    || health?.status !== "missing" || health.confirmedBy || health.recovery) return null;
+
+  let profile;
+  try { profile = await fetchInstagramProfileSummary(String(account.handle), undefined, { ownerId, signal }); }
+  catch (error) {
+    if (error instanceof SocialSyncError && error.code === "rate_limited") throw error;
+    return null;
+  }
+  return profile.externalId === ownerId ? restoreSavedProfile(sb, account, { verifiedId: ownerId }) : null;
+}
+
 /**
- * Missing profiles keep being looked for under a new name for 30 days (each at most every six hours), so an
- * account unlinked after a rename comes back by itself with its reels and earnings.
+ * Recheck missing profiles for 30 days. A matching original ID can restore the saved link, and a rename can
+ * still be found through the original account's reels or its channel ID.
  */
 export async function recheckMissingAccounts(sb: Sb, config: Pick<SyncConfig, "youtubeApiKey">, limit = 1) {
   const { data, error } = await sb.rpc("claim_social_identity_rechecks", { p_limit: limit });
@@ -123,18 +163,22 @@ export async function recheckMissingAccounts(sb: Sb, config: Pick<SyncConfig, "y
   let restored = 0;
   for (const account of (data ?? []) as Row[]) {
     try {
-      const found = await findRenamedHandle(sb, account, config, { maxReels: 2 });
-      if (found) { await applyRename(sb, account, found, "sync"); restored++; }
+      const signal = AbortSignal.timeout(12_000);
+      if (await restoreVerifiedInstagramProfile(sb, account, signal)) restored++;
+      else if (!signal.aborted) {
+        const found = await findRenamedHandle(sb, account, config, { maxReels: 2, signal });
+        if (found) { await applyRename(sb, account, found, "sync"); restored++; }
+      }
     } catch { /* The next recheck tries again; one account never stops the rest. */ }
   }
   return { checked: (data ?? []).length, restored };
 }
 
 /** The permanent ID behind a username right now, when the platform shows it publicly. */
-async function readPlatformUserId(platform: string, handle: string, config: Pick<SyncConfig, "youtubeApiKey">, signal: AbortSignal): Promise<string | undefined> {
+async function readPlatformUserId(platform: string, handle: string, config: Pick<SyncConfig, "youtubeApiKey">, signal: AbortSignal, ownerId?: string): Promise<string | undefined> {
   const kind = accountPlatformFor(platform).id;
   if (kind === "instagram") {
-    const profile = await fetchInstagramProfileSummary(handle, undefined, { signal }).catch(() => null);
+    const profile = await fetchInstagramProfileSummary(handle, undefined, { signal, ownerId }).catch(() => null);
     return comparablePlatformUserId(platform, "profile", profile?.externalId);
   }
   if (kind !== "youtube" || !config.youtubeApiKey) return undefined;
@@ -184,7 +228,7 @@ export async function checkAdminRename(accountId: string, input: string, config:
   }
   const { platform, handle } = cleanHandle(account, input);
   const knownId = String(account.platform_user_id ?? "");
-  const readId = await readPlatformUserId(String(account.platform), handle, config, AbortSignal.timeout(10_000));
+  const readId = await readPlatformUserId(String(account.platform), handle, config, AbortSignal.timeout(10_000), knownId);
   const identity: RenameCheck["identity"] = !readId ? "unknown" : !knownId ? "new" : readId === knownId ? "match" : "mismatch";
   if (identity === "mismatch") return { handle, identity, problem: `@${handle} is a different ${platform.label} account from the one linked.` };
   const { data: live, error } = await sb.from("linked_social_accounts").select("id,platform,status").ilike("handle", handle.replace(/[\\%_]/g, (c) => `\\${c}`)).neq("status", "unlinked").neq("id", accountId);
@@ -206,7 +250,7 @@ export async function renameLinkedAccountByAdmin(actorId: string, accountId: str
   const account = await loadAccount(sb, accountId);
   const { platform, handle } = cleanHandle(account, input);
   const knownId = String(account.platform_user_id ?? "");
-  const readId = await readPlatformUserId(String(account.platform), handle, config, AbortSignal.timeout(10_000));
+  const readId = await readPlatformUserId(String(account.platform), handle, config, AbortSignal.timeout(10_000), knownId);
   if (knownId && readId && readId !== knownId) throw new ApiError(409, `@${handle} is a different ${platform.label} account from the one linked.`, "identity_mismatch");
   const evidence = readId && readId === knownId ? `@${handle} has the linked account's ID.` : readId ? `The team confirmed @${handle}; its ID is now recorded.` : `The team confirmed @${handle}; the platform didn't show its ID.`;
   return applyRename(sb, account as Row, { handle, platformUserId: readId, evidence }, "admin", { actorId });

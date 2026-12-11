@@ -405,12 +405,12 @@ export async function fetchInstagramProfile(
     const objects = embeddedObjects(html);
     collect(html, objects, profileOwnerIds(objects, handle), reelsTab);
   };
-  const readProfile = async (path: string, timeout: number) => {
+  const readProfile = async (path: string, timeout: number, requireIdMatch = false) => {
     const html = await read(path, timeout);
     const objects = embeddedObjects(html);
     const ids = profileOwnerIds(objects, handle);
     const result = extractProfileCounts(html, handle, objects);
-    if (ownerId && ids.size && !ids.has(ownerId)) {
+    if (ownerId && (ids.size || requireIdMatch) && !ids.has(ownerId)) {
       throw new ProfileIdentityChangedError(`@${handle} now belongs to a different Instagram account. Looking for the linked account under its new username.`);
     }
     if (ownerId && ids.has(ownerId)) result.externalId = ownerId;
@@ -421,13 +421,17 @@ export async function fetchInstagramProfile(
   if (!profile) {
     try { profile = await readProfile(`/${handle}/`, 2600); }
     catch (error) {
-      if (signal.aborted || rateLimited(error) || error instanceof ProfileNotFoundError) throw error;
+      if (signal.aborted || rateLimited(error)) throw error;
       usedProfileEmbed = true;
       try {
-        profile = await readProfile(`/${handle}/embed/`, 1600);
+        // Public profile pages and embeds can show different IDs for the same user. A conflicting first read
+        // needs a positive match on the fallback before any of the fallback's figures can be saved.
+        profile = await readProfile(`/${handle}/embed/`, 1600, error instanceof ProfileIdentityChangedError);
         profile.note += " Read from the public profile embed because the main profile was unavailable.";
       } catch (fallbackError) {
-        if (rateLimited(fallbackError) || fallbackError instanceof ProfileNotFoundError) throw fallbackError;
+        if (rateLimited(fallbackError)) throw fallbackError;
+        if (error instanceof ProfileNotFoundError) throw error;
+        if (fallbackError instanceof ProfileIdentityChangedError) throw fallbackError;
         reelSync.profileError = error;
       }
     }
@@ -527,13 +531,15 @@ function biographyFromProfile(profile: Row): string | undefined {
 }
 
 /** Actual biography fields for the exact account; follower counts are not a prerequisite for ownership. */
-export function extractInstagramProfileSummary(html: string, input: string): Omit<InstagramProfile, "media"> {
+export function extractInstagramProfileSummary(html: string, input: string, ownerId?: string): Omit<InstagramProfile, "media"> {
   const handle = normalizeInstagramHandle(input);
-  const profiles = embeddedObjects(html).filter(object => String(object.username ?? "").toLowerCase() === handle);
+  const objects = embeddedObjects(html);
+  const profiles = objects.filter(object => String(object.username ?? "").toLowerCase() === handle);
   // Public responses can contain an early profile stub before the complete account object.
   const profile = profiles.find(object => biographyFromProfile(object)?.trim())
     ?? profiles.find(object => biographyFromProfile(object) !== undefined) ?? profiles.find(object => isRequestedProfile(object, handle));
-  const identity = profile?.id ?? profile?.pk ?? profile?.owner_id;
+  const knownId = numericOwnerId(ownerId);
+  const identity = knownId && profileOwnerIds(objects, handle).has(knownId) ? knownId : profile?.id ?? profile?.pk ?? profile?.owner_id;
   const summary: Omit<InstagramProfile, "media"> = {
     externalId: (typeof identity === "string" || typeof identity === "number") && String(identity).length <= 100 ? String(identity) : undefined,
     followers: count(row(profile?.edge_followed_by).count ?? profile?.follower_count ?? profile?.followers_count),
@@ -563,28 +569,33 @@ export function extractInstagramProfileSummary(html: string, input: string): Omi
 }
 
 /** Two bounded public reads; never treat a caption, login page or reflected code as ownership evidence. */
-export async function fetchInstagramProfileSummary(input: string, lookFor?: string, options: { signal?: AbortSignal; requireBiography?: boolean } = {}): Promise<InstagramProfileSummary> {
+export async function fetchInstagramProfileSummary(input: string, lookFor?: string, options: ReelReadOptions & { requireBiography?: boolean } = {}): Promise<InstagramProfileSummary> {
   const handle = normalizeInstagramHandle(input);
   const signal = options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000);
   if (signal.aborted) throw new SocialSyncError("Instagram's bio check was cancelled before reading the profile.", "timeout");
   let firstError: unknown;
+  let firstReadable: InstagramProfileSummary | undefined;
+  const ownerId = numericOwnerId(options.ownerId);
   for (const [index, path] of [`/${handle}/`, `/${handle}/embed/`].entries()) {
     try {
       const html = await readPage(path, AbortSignal.any([signal, AbortSignal.timeout(index === 0 ? 5000 : 3000)]));
-      const summary = extractInstagramProfileSummary(html, handle);
+      const summary = extractInstagramProfileSummary(html, handle, ownerId);
       if ((lookFor || options.requireBiography) && summary.biography === undefined) throw new SocialSyncError("Instagram did not expose this account's biography. Your ownership code could not be checked yet.", "unavailable");
-      return {
+      const reading: InstagramProfileSummary = {
         ...summary,
         source: index ? "public_embed" : "public_profile",
         note: `${summary.note}${index ? " Read from the public profile embed because the main profile was unavailable." : ""}`,
         codeFound: lookFor ? matchesAccountOwnershipCode(summary.biography, lookFor) : undefined,
       };
+      if (!ownerId || reading.externalId === ownerId) return reading;
+      firstReadable ??= reading;
     } catch (error) {
-      if (error instanceof ProfileNotFoundError || (error instanceof SocialSyncError && error.code === "rate_limited")) throw error;
+      if (rateLimited(error) || (!ownerId && error instanceof ProfileNotFoundError)) throw error;
       firstError ??= error;
       if (signal.aborted) break;
     }
   }
+  if (firstReadable) return firstReadable;
   if (signal.aborted) throw new SocialSyncError("Instagram did not respond within the profile reading time limit.", "timeout");
   throw firstError;
 }

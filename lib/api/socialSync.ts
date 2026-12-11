@@ -525,7 +525,10 @@ async function performSyncAccount(sb: Sb, account: Row, configOverride?: SyncCon
         if (found) return storedSyncState(await applyRename(sb, account, found, "sync", { lockToken: String(account.sync_lock_token) }));
       } catch { /* Not resolved this time: the usual failure handling below applies and retries later. */ }
     }
-    const health = error instanceof ProfileNotFoundError && "profile_health" in account ? recordMissingProfile(account.profile_health) : null;
+    // A public Instagram page can omit an ID alias or return a missing-page response for an existing username.
+    // Keep the link while the team reviews it. YouTube channel lookups still supply explicit absence through its API.
+    const allowUnlink = accountPlatformFor(String(account.platform)).id !== "instagram";
+    const health = error instanceof ProfileNotFoundError && "profile_health" in account ? recordMissingProfile(account.profile_health, Date.now(), allowUnlink) : null;
     const values = { ...failed,
       sync_locked_until: null, sync_lock_token: null,
       ...discoveryChecks,
@@ -533,7 +536,7 @@ async function performSyncAccount(sb: Sb, account: Row, configOverride?: SyncCon
     if (health) Object.assign(values, {
       profile_health: health,
       ...(health.status === "missing" ? { status: "unlinked", next_sync_at: null, updated_at: new Date().toISOString() }
-        : { next_sync_at: new Date(Date.now() + PROFILE_MISSING_CONFIRM_MS).toISOString() }),
+        : health.missingChecks === 1 ? { next_sync_at: new Date(Date.now() + PROFILE_MISSING_CONFIRM_MS).toISOString() } : {}),
     });
     // A failed attempt never advances last_synced_at or discards saved measurements.
     await updateAccount(sb, id, values, String(account.sync_lock_token));

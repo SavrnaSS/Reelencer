@@ -40,14 +40,15 @@ export function readProfileHealth(raw: unknown): AccountProfileHealth | undefine
 }
 
 /** Only explicit profile-level absence calls this; access errors never advance the counter. */
-export function recordMissingProfile(previous: unknown, now = Date.now()): AccountProfileHealth {
+export function recordMissingProfile(previous: unknown, now = Date.now(), allowUnlink = true): AccountProfileHealth {
   const before = readProfileHealth(previous);
   const first = before?.status === "suspected" ? Date.parse(before.firstMissingAt ?? "") : NaN;
   const firstMissingAt = Number.isFinite(first) ? first : now;
-  const confirmed = Number.isFinite(first) && now - first >= PROFILE_MISSING_CONFIRM_MS;
+  const repeated = Number.isFinite(first) && now - first >= PROFILE_MISSING_CONFIRM_MS;
+  const confirmed = repeated && allowUnlink;
   return {
     status: confirmed ? "missing" : "suspected", checkedAt: new Date(now).toISOString(),
-    firstMissingAt: new Date(firstMissingAt).toISOString(), missingChecks: confirmed ? Math.max(2, (before?.missingChecks ?? 1) + 1) : 1,
+    firstMissingAt: new Date(firstMissingAt).toISOString(), missingChecks: repeated ? Math.min(100, Math.max(2, (before?.missingChecks ?? 1) + 1)) : 1,
     ...(confirmed ? { removedAt: new Date(now).toISOString() } : {}),
   };
 }

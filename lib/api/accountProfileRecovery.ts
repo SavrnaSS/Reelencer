@@ -109,10 +109,14 @@ export async function recoverAccountProfile(actor: { userId: string; aliases: st
       message: missing ? `The platform still could not find @${handle}. Check the username and profile link.` : "Automatic verification is unavailable. Keep the code in your bio so the team can verify your profile." } };
     return { row: await save(sb, row, health), restored: false, message: health.recovery!.message };
   }
-  // The same permanent account ID under the new name is the same account, renamed: no code needed.
+  // A matching permanent account ID proves the same account, even if its username has changed.
   const knownId = String(row.platform_user_id ?? "");
   if (knownId && profile?.externalId === knownId) {
     try {
+      if (handle.toLowerCase() === String(row.handle).toLowerCase()) {
+        const restored = await save(sb, row, { status: "healthy", checkedAt: now, missingChecks: 0 }, { handle, profileUrl: input.profileUrl.trim(), actorId: actor.userId });
+        return { row: restored, restored: true, message: `@${handle} is linked again.` };
+      }
       const restored = await applyRename(sb, row, { handle, platformUserId: knownId, evidence: `@${handle} has the linked account's ID.` }, "recovery", { actorId: actor.userId });
       return { row: restored, restored: true, message: `@${handle} is the same account under a new username. It's linked again.` };
     } catch (error) {

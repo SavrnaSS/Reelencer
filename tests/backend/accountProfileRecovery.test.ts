@@ -1,6 +1,8 @@
 import test, { beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { profileRecoveryCode, recoverAccountProfile, reportMissingAccountProfile, restoreAccountProfile } from "../../lib/api/accountProfileRecovery";
+import { restoreSavedAccountProfile, restoreVerifiedInstagramProfile } from "../../lib/api/socialIdentity";
+import { supabaseAdmin } from "../../lib/supabaseAdmin";
 import { listCreatorAccounts, setAccountStatus } from "../../lib/api/socialAccounts";
 import { ApiError } from "../../lib/api/errors";
 
@@ -10,7 +12,7 @@ const actor = { userId: "11111111-1111-4111-8111-111111111111", aliases: ["WKR-1
 const oldEnv = { ...process.env };
 const oldFetch = globalThis.fetch;
 let row: Row;
-let mode: "owned" | "missing" | "login" | "no_code" | "wrong_identity";
+let mode: "owned" | "missing" | "login" | "no_code" | "wrong_identity" | "id_alias";
 let rpcCalls: Row[];
 let restoreFailure: string | null;
 const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
@@ -30,7 +32,9 @@ beforeEach(() => {
       if (mode === "missing") return new Response("Missing", { status: 404 });
       if (mode === "login") return new Response("Login", { status: 302 });
       const code = profileRecoveryCode(row);
-      const profile = { username: url.pathname.split("/")[1], id: mode === "wrong_identity" ? "different-account" : "ig-123", biography: mode === "no_code" ? "Creator bio" : `Creator ${code}`, edge_followed_by: { count: 42 } };
+      const foreignId = mode === "wrong_identity" ? "different-account" : "ig-123";
+      const id = mode === "id_alias" ? url.pathname.endsWith("/embed/") ? "1234567890" : "17841420000000003" : foreignId;
+      const profile = { username: url.pathname.split("/")[1], id, biography: mode === "no_code" ? "Creator bio" : `Creator ${code}`, edge_followed_by: { count: 42 } };
       return new Response(`<div>${code}</div><script type="application/json">${JSON.stringify({ user: profile })}</script>`, { headers: { "content-type": "text/html" } });
     }
     assert.equal(url.origin, "https://profile-recovery.example.test", "never contact a real service");
@@ -48,6 +52,14 @@ beforeEach(() => {
       rpcCalls.push(body);
       if (body.p_restore && restoreFailure) return json({ code: "P0001", message: restoreFailure }, 409);
       row = { ...row, profile_health: body.p_health, ...(body.p_restore ? { status: "active", handle: body.p_handle, profile_url: body.p_profile_url } : {}) };
+      return json(row);
+    }
+    if (table === "rpc/restore_saved_social_profile") {
+      const body = JSON.parse(String(init?.body)) as Row;
+      assert.deepEqual(body.p_expected_health, row.profile_health);
+      assert.equal(body.p_expected_handle, row.handle);
+      rpcCalls.push(body);
+      row = { ...row, status: "active", profile_health: { status: "healthy", missingChecks: 0 } };
       return json(row);
     }
     if (table === "rpc/rename_linked_social_account") {
@@ -142,6 +154,33 @@ test("manual restoration needs an explicit confirmation of the latest recovery r
   await assert.rejects(setAccountStatus(accountId, "active"), error => error instanceof ApiError && error.status === 409);
   const result = await restoreAccountProfile(actor.userId, accountId, true, recovery);
   assert.equal(result.status, "active");
+});
+
+test("admin restores a mistaken unlink without a creator verification request", async () => {
+  row.platform_user_id = "1234567890";
+  const expected = { handle: "creator", removedAt: String(health().removedAt) };
+  await assert.rejects(restoreSavedAccountProfile(actor.userId, accountId, false, expected), error => error instanceof ApiError && error.status === 400);
+  await assert.rejects(restoreSavedAccountProfile(actor.userId, accountId, true, { ...expected, handle: "other" }), error => error instanceof ApiError && error.status === 409);
+  await assert.rejects(restoreSavedAccountProfile(actor.userId, accountId, true, { ...expected, removedAt: null }), error => error instanceof ApiError && error.status === 409);
+  const restored = await restoreSavedAccountProfile(actor.userId, accountId, true, expected);
+  assert.equal(restored.id, accountId);
+  assert.equal(restored.handle, "creator");
+  assert.equal(restored.status, "active");
+  assert.equal(rpcCalls.length, 1);
+  assert.equal(rpcCalls[0].p_actor, actor.userId);
+});
+
+test("automatic rechecks restore the saved numeric identity even when the main public page uses an alias", async () => {
+  row.platform_user_id = "1234567890";
+  mode = "id_alias";
+  const original = row;
+  assert.equal(await restoreVerifiedInstagramProfile(supabaseAdmin(), { ...row, platform_user_id: "99999" }), null);
+  assert.equal(await restoreVerifiedInstagramProfile(supabaseAdmin(), { ...row, profile_health: { ...health(), confirmedBy: actor.userId } }), null);
+  assert.equal(rpcCalls.length, 0);
+  const restored = await restoreVerifiedInstagramProfile(supabaseAdmin(), original);
+  assert.equal(restored?.status, "active");
+  assert.equal(rpcCalls[0].p_verified_id, original.platform_user_id);
+  assert.equal(rpcCalls[0].p_actor, null);
 });
 
 test("removed profiles leave Linked but stay available as recovery issues with saved reels", async () => {
