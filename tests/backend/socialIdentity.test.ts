@@ -134,18 +134,21 @@ test("the first readable ID is recorded; accounts without identity tracking are 
 
 test("an access-limited account is checked for a rename at most every six hours", async () => {
   const redirect = () => new Response("", { status: 302, headers: { location: "https://www.instagram.com/accounts/login/" } });
-  let reelReads = 0;
+  let renameReads = 0;
   route((path) => {
-    if (path.startsWith("/reel/")) { reelReads++; return reel("ABC123", { username: "old.name", id: "111" }); }
+    if (path.startsWith("/reel/")) {
+      if (path.endsWith("/embed/captioned/")) renameReads++;
+      return html({ shortcode: "ABC123", owner: { username: "old.name", id: "111" }, video_view_count: 120, taken_at: Math.floor(Date.now() / 1000) - 60 });
+    }
     return redirect();
   });
   const { sb, writes } = fakeDb({ social_account_snapshots: [], social_account_posts: reels });
   await syncAccount(sb, account(), cfg, { claimed: true });
-  assert.ok(reelReads > 0);
+  assert.equal(renameReads, 1);
   assert.ok(writes.find((w) => w.table === "linked_social_accounts")?.payload.identity_checked_at);
-  reelReads = 0;
+  renameReads = 0;
   await syncAccount(fakeDb({ social_account_snapshots: [], social_account_posts: reels }).sb, account({ identity_checked_at: new Date().toISOString() }), cfg, { claimed: true });
-  assert.equal(reelReads, 0);
+  assert.equal(renameReads, 0);
 });
 
 test("a YouTube channel ID gives its current handle", async () => {

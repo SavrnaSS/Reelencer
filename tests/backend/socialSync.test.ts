@@ -13,20 +13,29 @@ function fakeDb(tables: Record<string, Row[]>, syncedMetrics?: (args: Row) => { 
     let payload: Row = {};
     const filters: [string, unknown][] = [];
     const nulls: string[] = [];
-    const rows = () => (tables[table] ?? []).filter((r) => filters.every(([k, v]) => r[k] === v) && nulls.every((k) => r[k] == null));
+    let afterId = '';
+    let rowLimit: number | undefined;
+    let ids: string[] | undefined;
+    const rows = () => (tables[table] ?? []).filter((r) => filters.every(([k, v]) => r[k] === v) && nulls.every((k) => r[k] == null)
+      && (!afterId || String(r.id) > afterId) && (!ids || ids.includes(String(r.id)))).slice(0, rowLimit);
     const q = {
       select: () => q,
       eq: (k: string, v: unknown) => (filters.push([k, v]), q),
       is: (k: string) => (nulls.push(k), q),
-      in: () => q,
+      in: (k: string, values: string[]) => { if (k === 'id') ids = values; return q; },
+      or: () => q,
       order: () => q,
-      limit: () => q,
+      limit: (n: number) => ((rowLimit = n), q),
+      gt: (_: string, id: string) => ((afterId = id), q),
       update: (p: Row) => ((op = 'update'), (payload = p), q),
       upsert: () => Promise.resolve({ error: null }),
       insert: (p: Row) => (writes.push({ table, op: 'insert', payload: p, filters: [] }), Promise.resolve({ error: null })),
       maybeSingle: () => Promise.resolve({ data: rows()[0] ?? null, error: null }),
       then: (resolve: (v: unknown) => unknown, reject?: (e: unknown) => unknown) => {
-        if (op === 'update') writes.push({ table, op, payload, filters });
+        if (op === 'update') {
+          writes.push({ table, op, payload, filters });
+          if ('instagram_views_checked_at' in payload) for (const row of rows()) Object.assign(row, payload);
+        }
         return Promise.resolve(op === 'update' ? { data: [{ id: 'updated' }], error: null } : { data: rows(), error: null }).then(resolve, reject);
       },
     };
@@ -359,6 +368,89 @@ test('official Instagram counts and supplementary public views keep separate mea
   assert.equal(post.views_source, 'profile');
   assert.equal(post.likes, 50, 'exact API counts take priority over public metadata');
   assert.equal('status' in post, false);
+});
+
+test('the Meta-backed sync rotates through missing approved reel counts even when earlier reels stay unreadable', async () => {
+  const dated = new Date(Date.now() - 60_000).toISOString();
+  const posts = Array.from({ length: 9 }, (_, i) => ({
+    id: `p${i}`, account_id: 'rotation', status: 'approved', url: `https://www.instagram.com/reel/CLIP${i}/`,
+    views: null, posted_at: dated, instagram_views_checked_at: null,
+  }));
+  const { sb, writes } = fakeDb({ social_account_posts: posts });
+  const reads: string[] = [];
+  globalThis.fetch = async input => {
+    const url = new URL(String(input));
+    if (url.hostname === 'graph.facebook.com') return Response.json({ business_discovery: { username: 'creator', followers_count: 200, media_count: 9 } });
+    reads.push(url.pathname);
+    const page = url.pathname === '/reel/CLIP8/embed/captioned/'
+      ? '<script type="application/json">{"shortcode":"CLIP8","owner":{"username":"creator"},"play_count":875}</script>' : '';
+    return new Response(page, { headers: { 'content-type': 'text/html' } });
+  };
+  const account = { id: 'rotation', platform: 'Instagram', handle: 'creator', status: 'active', linked_at: dated };
+  const config = cfg({ metaAccessToken: 'test-token', metaIgBusinessId: '123' });
+  const probed = () => [...new Set(reads.filter(path => path.startsWith('/reel/')).map(path => path.split('/')[2]))];
+  assert.equal((await syncAccount(sb, account, config)).status, 'ok');
+  assert.deepEqual(probed(), ['CLIP0', 'CLIP1', 'CLIP2', 'CLIP3', 'CLIP4', 'CLIP5']);
+  assert.equal(posts.filter(post => post.instagram_views_checked_at).length, 6);
+  assert.equal(writes.some(write => 'views_captured_at' in write.payload), false);
+  reads.length = 0;
+  assert.equal((await syncAccount(sb, account, config)).status, 'ok');
+  assert.deepEqual(probed().slice(0, 3), ['CLIP6', 'CLIP7', 'CLIP8']);
+  assert.equal(reads.filter(path => path === '/creator/reels/').length, 1);
+  assert.ok(writes.some(write => write.payload.views === 875 && write.payload.views_source === 'profile' && write.filters.some(([key, value]) => key === 'id' && value === 'p8')));
+});
+
+test('failed profile reads still refresh a saved reel and leave the last profile snapshot intact', async () => {
+  const dated = new Date(Date.now() - 60_000).toISOString();
+  const { sb, writes } = fakeDb({ social_account_posts: [{
+    id: 'saved', account_id: 'profile-blocked', url: 'https://www.instagram.com/reel/SAVED/', views: null, posted_at: dated, instagram_views_checked_at: null,
+  }] });
+  globalThis.fetch = async input => new URL(String(input)).pathname === '/reel/SAVED/embed/captioned/'
+    ? new Response('<script type="application/json">{"shortcode":"SAVED","user":{"pk":"1234567"},"play_count":631}</script>', { headers: { 'content-type': 'text/html' } })
+    : new Response(null, { status: 302 });
+  const state = await syncAccount(sb, { id: 'profile-blocked', platform: 'Instagram', handle: 'creator', status: 'active', platform_user_id: '1234567', last_synced_at: dated, identity_checked_at: dated }, cfg({}));
+  assert.equal(state.errorCode, 'login_required');
+  assert.equal(state.lastSyncedAt, dated);
+  assert.ok(writes.some(write => write.table === 'social_account_posts' && write.payload.views === 631));
+  assert.equal(writes.some(write => write.table === 'social_account_snapshots'), false);
+});
+
+test('a partial reel rate limit saves concurrent successes and holds the provider retry deadline', async () => {
+  const dated = new Date(Date.now() - 60_000).toISOString();
+  const ids = ['BLOCKED', 'COUNTED', 'UNSTARTED'];
+  const { sb, writes } = fakeDb({ social_account_posts: ids.map(id => ({
+    id, account_id: 'rate-limited-reels', status: 'approved', url: `https://www.instagram.com/reel/${id}/`, views: null, posted_at: dated, instagram_views_checked_at: null,
+  })) });
+  const paths: string[] = [];
+  globalThis.fetch = async input => {
+    const path = new URL(String(input)).pathname;
+    paths.push(path);
+    if (path === '/reel/BLOCKED/embed/') return new Response(null, { status: 429, headers: { 'retry-after': '7200' } });
+    const page = path === '/reel/COUNTED/embed/'
+      ? '<script type="application/json">{"shortcode":"COUNTED","owner":{"username":"creator"},"video_view_count":514}</script>'
+      : '<meta name="description" content="100 Followers, 4 Following, 3 Posts (@creator)">';
+    return new Response(page, { headers: { 'content-type': 'text/html' } });
+  };
+  const account = { id: 'rate-limited-reels', platform: 'Instagram', handle: 'creator', status: 'active', linked_at: dated };
+  const state = await syncAccount(sb, account, cfg({}));
+  assert.equal(state.errorCode, 'rate_limited');
+  assert.ok(Date.parse(state.nextSyncAt!) >= Date.parse(state.lastSyncedAt!) + 7_200_000);
+  assert.deepEqual(paths.filter(path => path.startsWith('/reel/')), ['/reel/BLOCKED/embed/', '/reel/COUNTED/embed/']);
+  assert.equal(writes.find(write => write.table === 'social_account_snapshots')?.payload.total_views, 514);
+  const persisted = writes.find(write => write.table === 'linked_social_accounts')!.payload;
+  paths.length = 0;
+  await syncAccount(sb, { ...account, ...persisted }, cfg({}), { force: true });
+  assert.equal(paths.length, 0);
+});
+
+test('sync reads saved reels beyond the database response limit', async () => {
+  const posts = Array.from({ length: 1000 }, (_, i) => ({
+    id: `old${String(i).padStart(4, '0')}`, account_id: 'many-reels', status: 'rejected', removed_at: '2026-10-31T00:00:00Z', url: `https://www.instagram.com/reel/OLD${i}/`,
+  }));
+  const { sb, writes } = fakeDb({ social_account_posts: [...posts, { id: 'saved', account_id: 'many-reels', url: 'https://www.instagram.com/reel/ABC/', views: null }] });
+  publicReelReading('ABC', 3062);
+  assert.equal((await syncAccount(sb, { id: 'many-reels', platform: 'Instagram', handle: 'creator', status: 'active' }, cfg({}))).status, 'ok');
+  assert.ok(writes.some(write => write.payload.views === 3062 && write.filters.some(([key, value]) => key === 'id' && value === 'saved')));
 });
 
 test('unexposed metrics never overwrite known post statistics', async () => {

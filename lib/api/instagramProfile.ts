@@ -1,11 +1,11 @@
 import "server-only";
 import { canonicalInstagramReelUrl } from "@/lib/socialAnalytics";
-import { ProfileNotFoundError, SocialSyncError } from "@/lib/socialSyncSchedule";
+import { ProfileIdentityChangedError, ProfileNotFoundError, SocialSyncError } from "@/lib/socialSyncSchedule";
 import { matchesAccountOwnershipCode } from "@/lib/accountOwnershipCode";
 import type { AccountOwnershipSource } from "@/lib/accountSetup";
 
 type Row = Record<string, unknown>;
-export type ProfilePost = { externalId: string; url: string; caption?: string; postedAt?: string; views?: number; likes?: number; comments?: number };
+export type ProfilePost = { externalId: string; url: string; caption?: string; postedAt?: string; views?: number; likes?: number; comments?: number; pinnedOnReelsTab?: boolean };
 export type InstagramProfile = { externalId?: string; followers?: number; following?: number; posts?: number; biography?: string; isPrivate?: boolean; source?: AccountOwnershipSource; media: ProfilePost[]; note: string };
 
 export function normalizeInstagramHandle(input: string): string {
@@ -31,7 +31,8 @@ const decode = (value: string) => value.replace(/&quot;/g, '"').replace(/&#39;|&
 function isRequestedProfile(value: Row, handle: string): boolean {
   // Profile embeds summarise the account as { username, followers_count, posts_count, owner_id }.
   return String(value.username ?? "").toLowerCase() === handle && Boolean(value.edge_followed_by || value.follower_count !== undefined
-    || value.followers_count !== undefined || value.posts_count !== undefined || value.edge_owner_to_timeline_media || value.is_private !== undefined);
+    || value.followers_count !== undefined || value.posts_count !== undefined || value.media_count !== undefined
+    || value.edge_owner_to_timeline_media || value.polaris_clips_connection || value.is_private !== undefined);
 }
 
 /** Reels-tab nodes omit usernames, but their numeric owner must match the requested profile's id or pk. */
@@ -46,20 +47,27 @@ function profileOwnerIds(objects: Row[], handle: string): Set<string> {
     .map(numericOwnerId).filter((value): value is string => value !== undefined));
 }
 
-function belongsToProfile(post: Row, handle: string, ownerIds: ReadonlySet<string>): boolean {
-  const owner = row(post.owner ?? post.user);
-  // An explicit foreign author must never be rescued by an id or by a known shortcode.
-  if (owner.username) return String(owner.username).toLowerCase() === handle;
-  return [owner.id, owner.pk].some(value => { const id = numericOwnerId(value); return id !== undefined && ownerIds.has(id); });
+function belongsToProfile(post: Row, handle: string, ownerIds: ReadonlySet<string>, inOwnTimeline = false): boolean {
+  const owners = [row(post.owner), row(post.user)];
+  const names = owners.flatMap(owner => typeof owner.username === "string" && owner.username ? [owner.username.toLowerCase()] : []);
+  if (names.some(name => name !== handle)) return false;
+  const ids = [post.owner_id, post.user_id, ...owners.flatMap(owner => [owner.id, owner.pk])];
+  const matchesId = ids.some(value => {
+    const id = numericOwnerId(value);
+    return id !== undefined && ownerIds.has(id);
+  });
+  const hasId = ids.some(value => value != null);
+  if (ownerIds.size && hasId && !matchesId) return false;
+  return names.length > 0 || matchesId || (inOwnTimeline && !hasId);
 }
 
-function embeddedObjects(html: string, profileEvidenceOnly = false): Row[] {
+function embeddedObjects(html: string): Row[] {
   const objects: Row[] = [];
   const visit = (value: unknown, depth = 0, key = "") => {
     if (depth > 35 || objects.length >= 30_000) return;
     if (typeof value === "string" && value.length <= 1_000_000 && /^[\[{]/.test(value.trim())) {
-      // Verification may decode transport envelopes, never a caption, bio or other user-authored JSON string.
-      if (profileEvidenceOnly && key !== "data" && key !== "contextJSON") return;
+      // Only transport envelopes may contain JSON strings. Captions and bios are user-controlled.
+      if (key !== "data" && key !== "contextJSON") return;
       try { visit(JSON.parse(value), depth + 1, key); } catch { /* Captions and other plain text are not JSON. */ }
       return;
     }
@@ -70,7 +78,7 @@ function embeddedObjects(html: string, profileEvidenceOnly = false): Row[] {
   };
   for (const match of html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)) {
     const script = match[1].trim();
-    const additional = profileEvidenceOnly ? script.match(/^window\.__additionalDataLoaded\(\s*["'][^"']{0,200}["']\s*,\s*([\s\S]+)\)\s*;?$/) : null;
+    const additional = script.match(/^window\.__additionalDataLoaded\(\s*["'][^"']{0,200}["']\s*,\s*([\s\S]+)\)\s*;?$/);
     const candidate = additional?.[1] ?? (script.startsWith("window._sharedData") ? script.replace(/^window\._sharedData\s*=\s*/, "").replace(/;\s*$/, "") : script);
     try { visit(JSON.parse(candidate)); } catch {
       // Public embeds put JSON inside a ServerJS call. Parse only its quoted data string;
@@ -84,35 +92,59 @@ function embeddedObjects(html: string, profileEvidenceOnly = false): Row[] {
   return objects;
 }
 
-function mediaFromObject(post: Row, code: string): ProfilePost {
-    const timestamp = count(post.taken_at_timestamp ?? post.taken_at);
-    const date = timestamp !== undefined ? new Date(timestamp * 1000) : undefined;
-    const captions = row(post.edge_media_to_caption).edges;
-    const caption = Array.isArray(captions) ? row(row(captions[0]).node).text : row(post.caption).text;
-    return {
-      externalId: `ig:${code}`, url: `https://www.instagram.com/${post.is_video === true || post.product_type === "clips" ? "reel" : "p"}/${code}/`,
-      caption: typeof caption === "string" ? caption.split("\n")[0].slice(0, 300) : undefined,
-      postedAt: date && Number.isFinite(date.getTime()) && date.getTime() <= Date.now() ? date.toISOString() : undefined,
-      // Instagram can include a lagging legacy view counter beside a newer play counter.
-      views: highestCount([post.video_view_count, post.video_play_count, post.play_count, post.ig_play_count, post.view_count, row(post.clips_metadata).play_count]),
-      likes: post.like_and_view_counts_disabled === true ? undefined : count(row(post.edge_liked_by).count ?? row(post.edge_media_preview_like).count ?? post.like_count),
-      comments: count(row(post.edge_media_to_comment).count ?? post.comment_count),
-    };
+function shortcode(post: Row): string | undefined {
+  const code = post.shortcode ?? post.code ?? (typeof post.permalink === "string" ? postPath(post.permalink)?.split("/")[2] : undefined);
+  return typeof code === "string" && /^[\w-]{1,100}$/.test(code) ? code : undefined;
 }
 
-/** Read only JSON actually embedded in the public HTML; never call private or Graph endpoints. */
-export function extractInstagramProfile(html: string, input: string): InstagramProfile {
-  const handle = normalizeInstagramHandle(input);
-  const objects = embeddedObjects(html);
+function mediaFromObject(post: Row, code: string): ProfilePost {
+  const timestamp = Number(post.taken_at_timestamp ?? post.taken_at);
+  const date = new Date(timestamp >= 1e12 ? timestamp : timestamp * 1000);
+  const captions = row(post.edge_media_to_caption).edges;
+  const caption = Array.isArray(captions) ? row(row(captions[0]).node).text : row(post.caption).text;
+  const isReel = post.is_video === true || post.product_type === "clips" || post.media_type === 2 || post.__typename === "GraphVideo"
+    || (typeof post.permalink === "string" && postPath(post.permalink)?.startsWith("/reel/"));
+  const clips = row(post.clips_metadata);
+  return {
+    externalId: `ig:${code}`, url: `https://www.instagram.com/${isReel ? "reel" : "p"}/${code}/`,
+    caption: typeof caption === "string" ? caption.split("\n")[0].slice(0, 300) : undefined,
+    postedAt: timestamp > 0 && Number.isFinite(date.getTime()) && date.getTime() <= Date.now() ? date.toISOString() : undefined,
+    // Instagram can include a lagging legacy view counter beside a newer play counter.
+    views: highestCount([post.video_view_count, post.video_play_count, post.play_count, post.ig_play_count, post.view_count,
+      clips.video_view_count, clips.video_play_count, clips.play_count, clips.ig_play_count, clips.view_count]),
+    likes: post.like_and_view_counts_disabled === true ? undefined : count(row(post.edge_liked_by).count ?? row(post.edge_media_preview_like).count ?? post.like_count),
+    comments: count(row(post.edge_media_to_comment).count ?? post.comment_count),
+    pinnedOnReelsTab: Array.isArray(post.clips_tab_pinned_user_ids) ? post.clips_tab_pinned_user_ids.length > 0 : undefined,
+  };
+}
+
+function* profileMedia(objects: Row[], handle: string, ownerIds: ReadonlySet<string>): Generator<ProfilePost> {
+  for (const profile of objects.filter(object => isRequestedProfile(object, handle))) {
+    const edges = row(profile.edge_owner_to_timeline_media).edges;
+    const timeline = [
+      ...(Array.isArray(edges) ? edges.map(edge => row(row(edge).node)) : []),
+      ...(Array.isArray(profile.graphql_media) ? profile.graphql_media.map(row) : []),
+    ];
+    for (const post of timeline) {
+      const code = shortcode(post);
+      if (code && belongsToProfile(post, handle, ownerIds, true)) yield mediaFromObject(post, code);
+    }
+  }
+  for (const post of objects) {
+    const code = shortcode(post);
+    if (code && belongsToProfile(post, handle, ownerIds)) yield mediaFromObject(post, code);
+  }
+}
+
+function extractProfileCounts(html: string, handle: string, objects: Row[]): InstagramProfile {
   // A full profile object (bio, privacy) wins over the embed's short summary when both are present.
   const matches = objects.filter(object => isRequestedProfile(object, handle));
   const profile = matches.find(object => object.followers_count === undefined && object.posts_count === undefined) ?? matches[0];
-  const ownerIds = profileOwnerIds(objects, handle);
   const result: InstagramProfile = {
-    externalId: profile?.id ? String(profile.id) : numericOwnerId(profile?.owner_id),
+    externalId: numericOwnerId(profile?.id) ?? numericOwnerId(profile?.pk) ?? numericOwnerId(profile?.owner_id),
     followers: count(row(profile?.edge_followed_by).count ?? profile?.follower_count ?? profile?.followers_count),
     following: count(row(profile?.edge_follow).count ?? profile?.following_count),
-    posts: count(row(profile?.edge_owner_to_timeline_media).count ?? profile?.media_count ?? profile?.posts_count),
+    posts: count(row(profile?.edge_owner_to_timeline_media).count ?? profile?.media_count ?? profile?.all_media_count ?? profile?.posts_count),
     biography: typeof profile?.biography === "string" ? profile.biography.slice(0, 600) : undefined,
     isPrivate: typeof profile?.is_private === "boolean" ? profile.is_private : undefined,
     media: [],
@@ -135,25 +167,21 @@ export function extractInstagramProfile(html: string, input: string): InstagramP
   }
   if (profile?.is_private === true) {
     result.note = "Public profile counts only: this Instagram account is private. Use screenshots for post insights.";
-    return result;
-  }
-  const edges = row(profile?.edge_owner_to_timeline_media).edges;
-  const candidates = [...(Array.isArray(edges) ? edges.map((edge) => row(row(edge).node)) : []), ...objects.filter(object => belongsToProfile(object, handle, ownerIds))];
-  const seen = new Map<string, ProfilePost>();
-  for (const post of candidates) {
-    const owner = row(post.owner ?? post.user);
-    if (Object.keys(owner).length && !belongsToProfile(post, handle, ownerIds)) continue;
-    const code = String(post.shortcode ?? post.code ?? "");
-    if (!/^[\w-]{1,100}$/.test(code)) continue;
-    const existing = seen.get(code);
-    if (existing) Object.assign(existing, mergeReelReadings(existing, mediaFromObject(post, code)));
-    else if (result.media.length < 25) {
-      const media = mediaFromObject(post, code);
-      seen.set(code, media);
-      result.media.push(media);
-    }
   }
   return result;
+}
+
+/** Read profile counts and owner-verified media from public Instagram HTML. */
+export function extractInstagramProfile(html: string, input: string): InstagramProfile {
+  const handle = normalizeInstagramHandle(input);
+  const objects = embeddedObjects(html);
+  const result = extractProfileCounts(html, handle, objects);
+  if (result.isPrivate) return result;
+  const seen = new Map<string, ProfilePost>();
+  for (const post of profileMedia(objects, handle, profileOwnerIds(objects, handle))) {
+    if (seen.has(post.externalId) || seen.size < 25) seen.set(post.externalId, mergeReelReadings(seen.get(post.externalId), post)!);
+  }
+  return { ...result, media: [...seen.values()] };
 }
 
 async function readPage(path: string, signal: AbortSignal): Promise<string> {
@@ -198,15 +226,37 @@ async function readPage(path: string, signal: AbortSignal): Promise<string> {
   return html;
 }
 
+function pageMetadata(html: string): Record<string, string> {
+  const metadata: Record<string, string> = {};
+  for (const tag of html.matchAll(/<meta\b[^>]*>/gi)) {
+    const attrs: Record<string, string> = {};
+    for (const attr of tag[0].matchAll(/([\w:-]+)\s*=\s*(["'])([\s\S]*?)\2/g)) attrs[attr[1].toLowerCase()] = decode(attr[3]);
+    metadata[attrs.property || attrs.name || ""] = attrs.content || "";
+  }
+  return metadata;
+}
+
+function postDescription(metadata: Record<string, string>) {
+  const description = metadata["og:description"] || metadata.description || "";
+  const header = description.match(/^(?:([\d,.][\w, .]*?)\s+-\s+)?@?([a-z0-9._]{1,30}) on (?:[a-z]+ \d{1,2}, \d{4}|\d{4}-\d{2}-\d{2})\b/i);
+  return { author: header?.[2].toLowerCase(), counts: header?.[1] ?? "" };
+}
+
 /** A post must match both the requested shortcode and its author before metrics are accepted. */
-export function extractInstagramPost(html: string, input: string, code: string): ProfilePost | undefined {
+export function extractInstagramPost(html: string, input: string, code: string, knownOwnerIds: ReadonlySet<string> = new Set()): ProfilePost | undefined {
   const handle = normalizeInstagramHandle(input);
   if (!/^[\w-]{1,100}$/.test(code)) return undefined;
   const objects = embeddedObjects(html);
   const ownerIds = profileOwnerIds(objects, handle);
+  if (knownOwnerIds.size && ownerIds.size && ![...ownerIds].some(id => knownOwnerIds.has(id))) return undefined;
+  for (const id of knownOwnerIds) ownerIds.add(id);
+  const metadata = pageMetadata(html);
+  const canonical = postPath((metadata["og:url"] || "").replace(/\/embed(?:\/captioned)?\/?(?=[?#]|$)/, "/"));
+  const { author, counts } = postDescription(metadata);
+  const verifiedHeader = canonical?.split("/")[2] === code && author === handle;
   let result: ProfilePost | undefined;
   for (const post of objects) {
-    if (String(post.shortcode ?? post.code ?? "") === code && belongsToProfile(post, handle, ownerIds)) result = mergeReelReadings(result, mediaFromObject(post, code));
+    if (shortcode(post) === code && belongsToProfile(post, handle, ownerIds, verifiedHeader)) result = mergeReelReadings(result, mediaFromObject(post, code));
   }
   // JSON-LD embeds the publisher and InteractionCounter records on some public reel pages.
   for (const object of objects) {
@@ -221,37 +271,24 @@ export function extractInstagramPost(html: string, input: string, code: string):
     const interactions = Array.isArray(object.interactionStatistic) ? object.interactionStatistic : [object.interactionStatistic];
     for (const interaction of interactions) {
       const i = row(interaction);
-      const type = String(row(i.interactionType)['@type'] ?? i.interactionType ?? "").split(/[/:]/).at(-1);
+      const type = String(row(i.interactionType)['@type'] ?? row(i.interactionType)['@id'] ?? i.interactionType ?? "").split(/[/:#]/).filter(Boolean).at(-1);
       const value = count(i.userInteractionCount);
       if (type === "WatchAction" || type === "ViewAction") media.views = highestCount([media.views, value]);
       if (type === "LikeAction") media.likes = highestCount([media.likes, value]);
       if (type === "CommentAction") media.comments = highestCount([media.comments, value]);
     }
-    const date = typeof object.uploadDate === "string" ? new Date(object.uploadDate) : undefined;
+    const published = object.uploadDate ?? object.datePublished;
+    const date = typeof published === "string" ? new Date(published) : undefined;
     if (date && Number.isFinite(date.getTime()) && date.getTime() <= Date.now()) media.postedAt = date.toISOString();
     if (typeof object.caption === "string") media.caption = object.caption.slice(0, 300);
-    if ([media.views, media.likes, media.comments].some((v) => v !== undefined)) result = mergeReelReadings(result, media);
+    result = mergeReelReadings(result, media);
   }
-  const metadata: Record<string, string> = {};
-  for (const tag of html.matchAll(/<meta\b[^>]*>/gi)) {
-    const attrs: Record<string, string> = {};
-    for (const attr of tag[0].matchAll(/([\w:-]+)\s*=\s*(["'])([\s\S]*?)\2/g)) attrs[attr[1].toLowerCase()] = decode(attr[3]);
-    metadata[attrs.property || attrs.name || ""] = attrs.content || "";
-  }
-  const canonical = postPath(metadata['og:url'] || "");
-  const description = metadata['og:description'] || metadata.description || "";
-  const escaped = handle.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const verifiedAuthor = new RegExp(`(?:^| - )@?${escaped} on `, 'i').test(description);
-  if (canonical?.split('/')[2] === code && verifiedAuthor) {
+  if (verifiedHeader) {
     const media: ProfilePost = { externalId: `ig:${code}`, url: `https://www.instagram.com${canonical}` };
-    media.likes = count(description.match(/^([\d,.]+\s*[kmb]?)\s+likes\b/i)?.[1]);
-    media.comments = count(description.match(/,\s*([\d,.]+\s*[kmb]?)\s+comments\b/i)?.[1]);
-    media.views = count(description.match(/(?:^|,\s*)([\d,.]+\s*[kmb]?)\s+(?:views|plays)\b/i)?.[1]);
-    if ([media.views, media.likes, media.comments].some((v) => v !== undefined)) {
-      // Metadata may be rounded; exact structured counters take precedence when present.
-      for (const key of ["views", "likes", "comments"] as const) if (result?.[key] !== undefined) media[key] = result[key];
-      result = mergeReelReadings(result, media);
-    }
+    media.likes = result?.likes ?? count(counts.match(/(?:^|,\s*)([\d,.]+\s*[kmb]?)\s+likes\b/i)?.[1]);
+    media.comments = result?.comments ?? count(counts.match(/(?:^|,\s*)([\d,.]+\s*[kmb]?)\s+comments\b/i)?.[1]);
+    media.views = result?.views ?? count(counts.match(/(?:^|,\s*)([\d,.]+\s*[kmb]?)\s+(?:views|plays)\b/i)?.[1]);
+    result = mergeReelReadings(result, media);
   }
   return result;
 }
@@ -259,14 +296,14 @@ export function extractInstagramPost(html: string, input: string, code: string):
 function postPath(input: string): string | undefined {
   try {
     const url = new URL(input, "https://www.instagram.com");
-    if (!["instagram.com", "www.instagram.com"].includes(url.hostname) || url.protocol !== "https:") return undefined;
+    if (!["instagram.com", "www.instagram.com", "m.instagram.com"].includes(url.hostname) || url.protocol !== "https:" || url.username || url.password || url.port) return undefined;
     const match = url.pathname.match(/^\/(reel|reels|p)\/([\w-]{1,100})\/?$/);
     return match ? `/${match[1] === "reels" ? "reel" : match[1]}/${match[2]}/` : undefined;
   } catch { return undefined; }
 }
 
-const stopsReads = (error: unknown) => /limited|redirected/i.test(error instanceof Error ? error.message : "");
-const rateLimited = (error: unknown) => error instanceof SocialSyncError && error.code === "rate_limited";
+const rateLimited = (error: unknown): error is SocialSyncError => error instanceof SocialSyncError && error.code === "rate_limited";
+const loginRequired = (error: unknown) => error instanceof SocialSyncError && error.code === "login_required";
 
 /** Fetch a submitted reel directly; its owner and shortcode must match before any numbers are accepted. */
 /**
@@ -284,157 +321,199 @@ export function mergeReelReadings(base: ProfilePost | undefined, next: ProfilePo
   return merged;
 }
 
-export async function fetchInstagramReel(input: string, url: string, options: { signal?: AbortSignal } = {}): Promise<ProfilePost | undefined> {
+type ReelReadOptions = { signal?: AbortSignal; ownerId?: string };
+
+export async function fetchInstagramReel(input: string, url: string, options: ReelReadOptions = {}): Promise<ProfilePost | undefined> {
   const handle = normalizeInstagramHandle(input);
   const canonical = canonicalInstagramReelUrl(url);
   if (!canonical) throw new Error("Paste a valid Instagram reel link.");
   const path = new URL(canonical).pathname;
   const code = path.split("/")[2];
-  const signal = options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000);
-  const read = (page: string) => readPage(page, AbortSignal.any([signal, AbortSignal.timeout(2500)]));
+  const signal = AbortSignal.any([AbortSignal.timeout(8000), ...(options.signal ? [options.signal] : [])]);
+  const ownerId = numericOwnerId(options.ownerId);
+  const ownerIds = new Set(ownerId ? [ownerId] : []);
   let result: ProfilePost | undefined;
   let lastError: unknown;
-  try {
-    result = extractInstagramPost(await read(`${path}embed/`), handle, code);
-  } catch (error) {
-    if (signal.aborted || stopsReads(error)) throw error;
-    lastError = error;
-  }
-  // The public Reels tab often exposes current plays while the embed lags and the reel page only exposes likes.
-  // Bound this direct lookup to these three pages; scheduled profile sync reads the Reels tab once per account.
-  for (const page of [path, `/${handle}/reels/`]) {
-    if (signal.aborted) break;
-    try { result = mergeReelReadings(result, extractInstagramPost(await read(page), handle, code)); }
-    catch (error) {
+  for (const page of [`${path}embed/`, path, `/${handle}/reels/`, `${path}embed/captioned/`]) {
+    if (signal.aborted || (page.endsWith("/captioned/") && (result?.views !== undefined || (!result && !lastError)))) break;
+    try {
+      const html = await readPage(page, AbortSignal.any([signal, AbortSignal.timeout(2000)]));
+      result = mergeReelReadings(result, extractInstagramPost(html, handle, code, ownerIds));
+    } catch (error) {
       lastError = error;
-      if (stopsReads(error)) {
-        if (!result) throw error;
-        break;
-      }
+      if (rateLimited(error)) break;
     }
   }
   if (!result && lastError) throw lastError;
   return result ? { ...result, url: canonical } : undefined;
 }
 
-export async function fetchInstagramProfile(input: string, trackedUrls: string[] = [], options: { publishedAfter?: number; signal?: AbortSignal; refreshInteractions?: boolean } = {}): Promise<InstagramProfile> {
+export type TrackedInstagramReel = { url: string; needsViews: boolean; needsDate?: boolean; lastCheckedAt: number };
+export type InstagramReelSync = { attemptedIds: string[]; discoveryAttempts: string[]; profileError?: unknown; rateLimit?: SocialSyncError };
+type ProfileReadOptions = ReelReadOptions & {
+  publishedAfter?: number;
+  ignoredReelIds?: ReadonlySet<string>;
+  recentDiscoveryIds?: readonly string[];
+  apiProfile?: InstagramProfile;
+};
+
+const REELS_PER_SYNC = 6;
+
+export async function fetchInstagramProfile(
+  input: string,
+  trackedReels: readonly (string | TrackedInstagramReel)[] = [],
+  options: ProfileReadOptions = {},
+): Promise<InstagramProfile & { reelSync: InstagramReelSync }> {
   const handle = normalizeInstagramHandle(input);
-  // All page reads share one time budget so background refresh cannot fan out indefinitely.
-  const signal = options.signal ? AbortSignal.any([options.signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000);
-  let html: string;
-  let profile: InstagramProfile;
-  let usedEmbed = false;
-  try {
-    html = await readPage(`/${handle}/`, AbortSignal.any([signal, AbortSignal.timeout(3500)]));
-    profile = extractInstagramProfile(html, handle);
-  } catch (error) {
-    // One public embed fallback can survive a profile login wall. Rate limits are always respected.
-    if (signal.aborted || error instanceof ProfileNotFoundError || (error instanceof SocialSyncError && error.code === "rate_limited") || /\(404\)/.test(error instanceof Error ? error.message : "")) throw error;
+  const signal = AbortSignal.any([AbortSignal.timeout(8000), ...(options.signal ? [options.signal] : [])]);
+  const reelSync: InstagramReelSync = { attemptedIds: [], discoveryAttempts: [] };
+  const read = async (path: string, timeout: number) => {
     try {
-      html = await readPage(`/${handle}/embed/`, AbortSignal.any([signal, AbortSignal.timeout(2500)]));
-      profile = extractInstagramProfile(html, handle);
-      profile.note += " Read from the public profile embed because the main profile was unavailable.";
-      usedEmbed = true;
-    } catch (fallbackError) {
-      if (fallbackError instanceof SocialSyncError && fallbackError.code === "rate_limited") throw fallbackError;
+      return await readPage(path, AbortSignal.any([signal, AbortSignal.timeout(timeout)]));
+    } catch (error) {
+      if (rateLimited(error) && (!reelSync.rateLimit || error.retryAfterMs > reelSync.rateLimit.retryAfterMs)) reelSync.rateLimit = error;
       throw error;
     }
-  }
-  if (profile.note.includes("account is private")) return profile;
-  const mergeMedia = (media: ProfilePost) => {
-    const existing = profile.media.find((post) => post.externalId === media.externalId);
-    if (existing) Object.assign(existing, mergeReelReadings(existing, media));
-    else if (profile.media.length < 50) profile.media.push(media);
   };
-  const discovered: string[] = [];
-  const ownerIds = profileOwnerIds(embeddedObjects(html), handle);
-  const collect = (page: string) => {
-    const objects = embeddedObjects(page);
-    for (const id of profileOwnerIds(objects, handle)) ownerIds.add(id);
-    // Profile embeds expose a dated timeline even when the main page hides its feed.
-    try { for (const media of extractInstagramProfile(page, handle).media) mergeMedia(media); }
-    catch { /* Reels pages may contain media without profile counts. */ }
-    for (const object of objects) {
-      if (!belongsToProfile(object, handle, ownerIds)) continue;
-      const code = String(object.shortcode ?? object.code ?? "");
-      if (/^[\w-]{1,100}$/.test(code)) mergeMedia(mediaFromObject(object, code));
+
+  const ownerId = numericOwnerId(options.ownerId);
+  const ownerIds = new Set(ownerId ? [ownerId] : []);
+  let profile = options.apiProfile;
+  let usedProfileEmbed = false;
+  const readings = new Map(profile?.media.map(post => [post.externalId, post]));
+  const links = new Map<string, string>();
+  const reelsTabIds = new Set<string>();
+  const merge = (reading: ProfilePost) => {
+    readings.set(reading.externalId, mergeReelReadings(readings.get(reading.externalId), reading)!);
+  };
+  const collect = (html: string, objects: Row[], ids: ReadonlySet<string>, reelsTab = false) => {
+    if (ids.size && ownerIds.size && ![...ids].some(id => ownerIds.has(id))) return;
+    for (const id of ids) ownerIds.add(id);
+    for (const post of profileMedia(objects, handle, ownerIds)) {
+      merge(post);
+      if (reelsTab) reelsTabIds.add(post.externalId);
     }
-    for (const link of page.matchAll(/<a\b[^>]*href\s*=\s*(["'])([^"']+)\1/gi)) discovered.push(decode(link[2]));
-  };
-  collect(html);
-  // A rate limit stops every further read. A login wall on a full page (the Reels tab or a reel page) only stops
-  // full-page reads: the per-reel embeds are served separately and usually stay public, so saved reels keep updating.
-  let blocked = false, walled = false;
-  const pageFailed = (error: unknown) => {
-    if (rateLimited(error)) blocked = true;
-    else if (stopsReads(error)) walled = true;
-  };
-  if (profile.posts !== 0 && !signal.aborted) {
-    try { if (!usedEmbed) collect(await readPage(`/${handle}/embed/`, AbortSignal.any([signal, AbortSignal.timeout(2500)]))); }
-    catch (error) { blocked = stopsReads(error); }
-    // The profile feed can be pinned, cached, or omit reels shared only to the Reels tab.
-    if (!blocked && !walled && !signal.aborted) {
-      try { collect(await readPage(`/${handle}/reels/`, AbortSignal.any([signal, AbortSignal.timeout(1500)]))); }
-      catch (error) { pageFailed(error); }
+    for (const link of html.matchAll(/<a\b[^>]*href\s*=\s*(["'])([^"']+)\1/gi)) {
+      const path = postPath(decode(link[2]));
+      if (!path?.startsWith("/reel/")) continue;
+      const id = `ig:${path.split("/")[2]}`;
+      links.set(id, path);
+      if (reelsTab) reelsTabIds.add(id);
     }
-  }
-  const trackedPaths = [...new Map(trackedUrls.map(postPath).filter((path): path is string => !!path).map((path) => [path.split('/')[2], path])).values()];
-  const trackedCodes = new Set(trackedPaths.map((path) => path.split('/')[2]));
-  const candidates = [...new Map([...profile.media.map((media) => media.url), ...discovered].map(postPath).filter((path): path is string => !!path).map((path) => [path.split('/')[2], path])).values()];
-  const newPaths = candidates.filter((path) => {
-    if (trackedCodes.has(path.split('/')[2])) return false;
-    const media = profile.media.find((post) => post.externalId === `ig:${path.split('/')[2]}`);
-    // Photos and dated older posts shouldn't consume the new-reel discovery budget.
-    if (media && !media.url.includes('/reel/')) return false;
-    return !media?.postedAt || options.publishedAfter === undefined || Date.parse(media.postedAt) >= options.publishedAfter;
-  }).sort((a, b) => {
-    const date = (path: string) => Date.parse(profile.media.find((post) => post.externalId === `ig:${path.split('/')[2]}`)?.postedAt ?? '') || 0;
-    return date(b) - date(a);
-  });
-  // New reels receive reserved slots even when many existing reels are tracked.
-  const fresh = newPaths.slice(0, trackedPaths.length ? Math.max(2, 6 - trackedPaths.length) : 6);
-  const known = trackedPaths.slice(0, 6 - fresh.length);
-  if (known.length && trackedPaths.length > known.length) {
-    // Keep a rotating slot so unreadable old reels cannot starve the rest of the list.
-    const rotating = trackedPaths[Math.floor(Date.now() / 300_000) % trackedPaths.length];
-    if (!known.includes(rotating)) known[known.length - 1] = rotating;
-  }
-  const paths = [...fresh, ...known];
-  // A tracked reel's embed can lag even when it exposes a valid count. Recheck its primary page on every sync,
-  // within the same shared eight-second budget and six-reel cap. Discovery can stop at a complete embed.
-  let checked = 0, unavailable = 0;
-  for (let index = 0; index < paths.length && !signal.aborted && !blocked; index += 2) {
-    const results = await Promise.all(paths.slice(index, index + 2).map(async (path) => {
-      const code = path.split('/')[2];
-      let embedded: ProfilePost | undefined;
+  };
+  const collectFeed = (html: string, reelsTab = false) => {
+    const objects = embeddedObjects(html);
+    collect(html, objects, profileOwnerIds(objects, handle), reelsTab);
+  };
+  const readProfile = async (path: string, timeout: number) => {
+    const html = await read(path, timeout);
+    const objects = embeddedObjects(html);
+    const ids = profileOwnerIds(objects, handle);
+    const result = extractProfileCounts(html, handle, objects);
+    if (ownerId && ids.size && !ids.has(ownerId)) {
+      throw new ProfileIdentityChangedError(`@${handle} now belongs to a different Instagram account. Looking for the linked account under its new username.`);
+    }
+    if (ownerId && ids.has(ownerId)) result.externalId = ownerId;
+    if (!result.isPrivate) collect(html, objects, ids);
+    return result;
+  };
+
+  if (!profile) {
+    try { profile = await readProfile(`/${handle}/`, 2600); }
+    catch (error) {
+      if (signal.aborted || rateLimited(error) || error instanceof ProfileNotFoundError) throw error;
+      usedProfileEmbed = true;
       try {
-        embedded = extractInstagramPost(await readPage(`${path}embed/`, signal), handle, code);
-        const date = profile.media.find((post) => post.externalId === `ig:${code}`)?.postedAt;
-        if (embedded?.views !== undefined && !trackedCodes.has(code) && (embedded.postedAt || date)) return embedded;
-      } catch (error) {
-        // A rate limit or login wall should not fan out into more requests.
-        if (stopsReads(error)) blocked = true;
-        if (signal.aborted || blocked) return undefined;
+        profile = await readProfile(`/${handle}/embed/`, 1600);
+        profile.note += " Read from the public profile embed because the main profile was unavailable.";
+      } catch (fallbackError) {
+        if (rateLimited(fallbackError) || fallbackError instanceof ProfileNotFoundError) throw fallbackError;
+        reelSync.profileError = error;
       }
-      if (signal.aborted || walled) return embedded;
-      try {
-        const primary = extractInstagramPost(await readPage(path, signal), handle, code);
-        return mergeReelReadings(embedded, primary);
-      } catch (error) { pageFailed(error); return embedded; }
-    }));
-    for (const [offset, media] of results.entries()) {
-      checked++;
-      if (media?.views === undefined) unavailable++;
-      if (!media) continue;
-      // Post embeds may omit is_video/product_type; keep the verified page's permalink type.
-      mergeMedia({ ...media, url: `https://www.instagram.com${paths[index + offset]}` });
     }
   }
-  if (checked) profile.note += ` Checked ${checked} public reels including embed data; ${unavailable} did not expose verified view counts.`;
-  else if (!profile.media.length) profile.note += " No reel links exposed on this profile; add a reel link to track its public metrics.";
-  if (blocked) profile.note += " Additional discovery paused because Instagram limited or redirected a read.";
-  else if (walled) profile.note += " Instagram asked for login on full pages, so reel counts came from public embeds.";
-  return profile;
+  if (profile?.isPrivate) return { ...profile, reelSync };
+
+  // Read the shared surfaces once. A login wall on one public surface can leave the others readable.
+  let reelsTabWalled = false;
+  if (profile?.posts !== 0 || trackedReels.length) {
+    if (!signal.aborted) {
+      try { collectFeed(await read(`/${handle}/reels/`, 1400), true); }
+      catch (error) { reelsTabWalled = loginRequired(error); }
+    }
+    if (!usedProfileEmbed && !reelSync.rateLimit && !signal.aborted) {
+      try { collectFeed(await read(`/${handle}/embed/`, 1200)); }
+      catch {
+        // The Reels tab and saved reel URLs remain usable.
+      }
+    }
+  }
+
+  const tracked = new Map<string, TrackedInstagramReel & { id: string; path: string }>();
+  for (const reel of trackedReels) {
+    const target = typeof reel === "string" ? { url: reel, needsViews: false, lastCheckedAt: 0 } : reel;
+    const path = postPath(target.url);
+    if (!path) continue;
+    const id = `ig:${path.split("/")[2]}`;
+    if (!tracked.has(id)) tracked.set(id, { ...target, id, path });
+  }
+  const known = [...tracked.values()].sort((a, b) => a.lastCheckedAt - b.lastCheckedAt);
+  const urgent = known.filter(reel => reel.needsViews && !readings.get(reel.id)?.views).slice(0, 2);
+  const urgentIds = new Set(urgent.map(reel => reel.id));
+  for (const post of readings.values()) {
+    const path = postPath(post.url);
+    if (path?.startsWith("/reel/")) links.set(post.externalId, path);
+  }
+  const newSlots = known.length ? Math.max(2, REELS_PER_SYNC - known.length) : REELS_PER_SYNC;
+  const recentDiscovery = new Map(options.recentDiscoveryIds?.map((id, index) => [id, index]));
+  const publication = (id: string) => Date.parse(readings.get(id)?.postedAt ?? "") || 0;
+  const discoveryRank = (id: string) => readings.get(id)?.pinnedOnReelsTab ? 2 : reelsTabIds.has(id) ? 0 : 1;
+  const discovered = [...links].filter(([id]) => {
+    if (tracked.has(id) || options.ignoredReelIds?.has(id)) return false;
+    const reading = readings.get(id);
+    if (!reading?.postedAt) return true;
+    return reading.views === undefined && (options.publishedAfter === undefined || Date.parse(reading.postedAt) >= options.publishedAfter);
+  }).sort(([a], [b]) => {
+    return (recentDiscovery.get(a) ?? -1) - (recentDiscovery.get(b) ?? -1) || publication(b) - publication(a) || discoveryRank(a) - discoveryRank(b);
+  }).slice(0, newSlots).map(([id, path]) => ({ id, path }));
+  const targets = [...urgent, ...discovered, ...known.filter(reel => !urgentIds.has(reel.id))].slice(0, REELS_PER_SYNC);
+
+  let checked = 0, unavailable = 0;
+  for (let index = 0; index < targets.length && !signal.aborted && !reelSync.rateLimit; index += 2) {
+    await Promise.all(targets.slice(index, index + 2).map(async ({ id, path }) => {
+      const code = id.slice(3);
+      const saved = tracked.get(id);
+      (saved ? reelSync.attemptedIds : reelSync.discoveryAttempts).push(id);
+      let reading = readings.get(id);
+      const readReel = async (page: string) => {
+        if (reelSync.rateLimit || signal.aborted) return;
+        try {
+          const html = await read(page, 1250);
+          const found = extractInstagramPost(html, handle, code, ownerIds);
+          if (found) reading = mergeReelReadings(reading, { ...found, url: `https://www.instagram.com${path}` });
+        } catch {
+          // Keep verified readings from other surfaces.
+        }
+      };
+      await readReel(`${path}embed/`);
+      const incomplete = () => reading?.views === undefined || ((!saved || saved.needsDate) && !reading.postedAt);
+      // Existing reels can have a newer full-page count. After a tab login wall, reserve that fallback for gaps.
+      if (incomplete() || (saved && !reelsTabWalled)) await readReel(path);
+      if (incomplete()) await readReel(`${path}embed/captioned/`);
+      if (reading) readings.set(id, reading);
+      checked++;
+      if (reading?.views === undefined) unavailable++;
+    }));
+  }
+
+  if (!profile && !tracked.size && !readings.size) throw reelSync.rateLimit ?? reelSync.profileError;
+  const result = profile ?? { media: [], note: "Instagram profile counts were unavailable. Verified reel metrics were read separately." };
+  let note = result.note;
+  if (checked) note += ` Checked ${checked} public reels; ${unavailable} did not expose verified view counts.`;
+  if (reelSync.rateLimit) note += " Additional reel reads paused until Instagram's retry window.";
+  else if (reelsTabWalled) note += " Instagram asked for login on the Reels tab. Available reel counts came from public embeds or reel pages.";
+  else if (!readings.size) note += " No reel links exposed on this profile; add a reel link to track its public metrics.";
+  return { ...result, media: [...readings.values()], note, reelSync };
 }
 
 type InstagramProfileSummary = Omit<InstagramProfile, "media"> & { codeFound?: boolean };
@@ -450,7 +529,7 @@ function biographyFromProfile(profile: Row): string | undefined {
 /** Actual biography fields for the exact account; follower counts are not a prerequisite for ownership. */
 export function extractInstagramProfileSummary(html: string, input: string): Omit<InstagramProfile, "media"> {
   const handle = normalizeInstagramHandle(input);
-  const profiles = embeddedObjects(html, true).filter(object => String(object.username ?? "").toLowerCase() === handle);
+  const profiles = embeddedObjects(html).filter(object => String(object.username ?? "").toLowerCase() === handle);
   // Public responses can contain an early profile stub before the complete account object.
   const profile = profiles.find(object => biographyFromProfile(object)?.trim())
     ?? profiles.find(object => biographyFromProfile(object) !== undefined) ?? profiles.find(object => isRequestedProfile(object, handle));
@@ -528,7 +607,7 @@ export function extractInstagramPostOwner(html: string, code: string): Instagram
   const add = (name: string | undefined, id?: string) => { if (name) found.set(name, found.get(name) ?? id); };
   const objects = embeddedObjects(html);
   for (const post of objects) {
-    if (String(post.shortcode ?? post.code ?? "") !== code) continue;
+    if (shortcode(post) !== code) continue;
     const owner = row(post.owner ?? post.user);
     add(username(owner.username), numericOwnerId(owner.id ?? owner.pk));
   }
@@ -539,14 +618,9 @@ export function extractInstagramPostOwner(html: string, code: string): Instagram
       add(username(a.alternateName) ?? username(String(a.url ?? "").match(/^https:\/\/(?:www\.)?instagram\.com\/([^/?#]+)\/?$/i)?.[1]));
     }
   }
-  const meta: Record<string, string> = {};
-  for (const tag of html.matchAll(/<meta\b[^>]*>/gi)) {
-    const attrs: Record<string, string> = {};
-    for (const attr of tag[0].matchAll(/([\w:-]+)\s*=\s*(["'])([\s\S]*?)\2/g)) attrs[attr[1].toLowerCase()] = decode(attr[3]);
-    meta[attrs.property || attrs.name || ""] = attrs.content || "";
-  }
+  const meta = pageMetadata(html);
   if (postPath(meta["og:url"] || "")?.split("/")[2] === code) {
-    add(username((meta["og:description"] || meta.description || "").match(/(?:^| - )@?([A-Za-z0-9._]{1,30}) on (?:[A-Z][a-z]+ \d|\d)/)?.[1]));
+    add(username(postDescription(meta).author));
   }
   // The embed page names its author in a header link, not in JSON.
   if (/\/embed\/?/.test(meta["og:url"] ?? "") || html.includes("EmbeddedMedia")) {

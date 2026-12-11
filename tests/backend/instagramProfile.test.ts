@@ -278,7 +278,7 @@ test("new-reel budget skips older posts, photos and foreign accounts", async () 
   const published = Math.floor(Date.now()/1000) - 60;
   globalThis.fetch = (async (input) => {
     const url=String(input);urls.push(url);
-    const page=url.endsWith('/creator.name/') ? profileCountsOnly : url.endsWith('/creator.name/embed/') ? timelineEmbed([
+    const page=url.endsWith('/creator.name/') || url.endsWith('/creator.name/reels/') ? profileCountsOnly : url.endsWith('/creator.name/embed/') ? timelineEmbed([
       { shortcode: 'RECENT', is_video: true, taken_at: published },
       { shortcode: 'ANCIENT', is_video: true, taken_at: published - 86400 },
       { shortcode: 'PHOTO', is_video: false, taken_at: published },
@@ -448,9 +448,9 @@ test("every scheduled tracked-reel read checks the primary page even while the e
     return new Response(page, { headers: { 'content-type': 'text/html' } });
   }) as typeof fetch;
   const tracked = ['https://www.instagram.com/reel/CURRENT/'];
-  assert.equal((await fetchInstagramProfile('creator.name', tracked, { refreshInteractions: false })).media[0].views, 2003);
+  assert.equal((await fetchInstagramProfile('creator.name', tracked)).media[0].views, 2003);
   current = 2011;
-  assert.equal((await fetchInstagramProfile('creator.name', tracked, { refreshInteractions: false })).media[0].views, 2011);
+  assert.equal((await fetchInstagramProfile('creator.name', tracked)).media[0].views, 2011);
   assert.equal(urls.filter(url => url === tracked[0]).length, 2);
 });
 
@@ -515,6 +515,58 @@ test("a login wall on the Reels tab and reel pages still refreshes saved reels f
   assert.equal(urls.filter((url) => /\/reel\/\w+\/$/.test(url)).length, 0, "no reel pages after the Reels tab asked for login");
   assert.match(profile.note, /came from public embeds/);
   assert.doesNotMatch(profile.note, /discovery paused/);
+});
+
+test("one public Reels-tab read recovers numeric-owner counts beyond the individual reel budget", async () => {
+  const identity = { ...base, id: "17841410000000001", pk: "1234567", all_media_count: 8 };
+  const reels = Array.from({ length: 8 }, (_, i) => ({
+    code: `CLIP${i}`, product_type: "clips", user: { id: identity.id, pk: identity.pk }, play_count: i * 173,
+  }));
+  const urls: string[] = [];
+  globalThis.fetch = async input => {
+    const path = new URL(String(input)).pathname;
+    urls.push(path);
+    if (path === "/creator.name/") return new Response(html(identity), { headers: { "content-type": "text/html" } });
+    if (path === "/creator.name/reels/") return new Response(html({ data: { xig_user_by_username: {
+      id: identity.id, pk: identity.pk, polaris_clips_connection: { edges: reels.map(node => ({ node })) },
+    } } }), { headers: { "content-type": "text/html" } });
+    return new Response(null, { status: 302 });
+  };
+  const profile = await fetchInstagramProfile("creator.name", reels.map(post => `https://www.instagram.com/reel/${post.code}/`));
+  assert.deepEqual(profile.media.map(post => [post.externalId, post.views]), reels.map(post => [`ig:${post.code}`, post.play_count]));
+  assert.equal(urls.filter(path => path === "/creator.name/reels/").length, 1);
+  assert.ok(urls.includes("/creator.name/embed/"));
+  assert.equal(new Set(urls.filter(path => path.startsWith("/reel/")).map(path => path.split("/")[2])).size, 6);
+});
+
+test("undated discovery tries current Reels-tab uploads before pinned reels and rotates beyond old attempts", async () => {
+  const paths: string[] = [];
+  const owner = { username: "creator.name" };
+  const profileFeed = Array.from({ length: 8 }, (_, i) => ({ shortcode: `FEED${i}`, owner, is_video: true }));
+  globalThis.fetch = async input => {
+    const path = new URL(String(input)).pathname;
+    paths.push(path);
+    const page = path === "/creator.name/" ? timelineEmbed(profileFeed) : path === "/creator.name/reels/" ? html({
+      pinned: { shortcode: "PINNED", owner, product_type: "clips", clips_tab_pinned_user_ids: ["123"] },
+      recent: { shortcode: "LATEST", owner, product_type: "clips", clips_tab_pinned_user_ids: [], play_count: 300 },
+    }) : "";
+    return new Response(page, { headers: { "content-type": "text/html" } });
+  };
+  const first = await fetchInstagramProfile("creator.name");
+  assert.equal(first.reelSync.discoveryAttempts[0], "ig:LATEST");
+  assert.equal(paths.some(path => path.startsWith("/reel/PINNED/")), false);
+  const second = await fetchInstagramProfile("creator.name", [], { recentDiscoveryIds: first.reelSync.discoveryAttempts });
+  assert.deepEqual(second.reelSync.discoveryAttempts.slice(0, 4), ["ig:FEED5", "ig:FEED6", "ig:FEED7", "ig:PINNED"]);
+});
+
+test("reel metrics ignore caption text and accept counters from canonical server metadata", () => {
+  const counterfeit = JSON.stringify({ shortcode: "CLIP", owner: { username: "creator.name" }, play_count: 99321 });
+  const page = html({ shortcode: "CLIP", owner: { username: "creator.name" }, caption: { text: counterfeit } });
+  const metadata = (description: string) => `<meta property="og:url" content="https://www.instagram.com/reel/CLIP/embed/captioned/"><meta property="og:description" content="${description}">`;
+  assert.equal(extractInstagramPost(page, "creator.name", "CLIP")?.views, undefined);
+  assert.equal(extractInstagramPost(metadata("2 likes - creator.name on December 11, 2026: Caption, 99,321 views"), "creator.name", "CLIP")?.views, undefined);
+  assert.equal(extractInstagramPost(metadata("412 plays, 2 likes - creator.name on December 11, 2026: Caption"), "creator.name", "CLIP")?.views, 412);
+  assert.equal(extractInstagramPost(metadata("2 likes - someone.else on December 11, 2026: Caption - creator.name on December 11, 2026"), "creator.name", "CLIP"), undefined);
 });
 
 test("a profile embed's account summary supplies counts for an account with no posts", () => {

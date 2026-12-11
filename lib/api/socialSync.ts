@@ -1,5 +1,5 @@
 import "server-only";
-import { fetchInstagramProfile, fetchInstagramReel } from "@/lib/api/instagramProfile";
+import { fetchInstagramProfile, type InstagramProfile, type InstagramReelSync, type TrackedInstagramReel } from "@/lib/api/instagramProfile";
 import { fetchInstagramBusinessProfile } from "@/lib/api/instagramGraph";
 import { accountPlatformFor } from "@/lib/accountSetup";
 import { ApiError, databaseError } from "@/lib/api/errors";
@@ -18,7 +18,7 @@ type Sb = ReturnType<typeof supabaseAdmin>;
 type Row = Record<string, unknown>;
 
 type ExternalPost = { externalId: string; url: string; caption?: string; postedAt?: string; views?: number; likes?: number; comments?: number; viewsSource?: "api" | "profile" };
-type Fetched = { externalId?: string; followers?: number; following?: number; posts?: number; totalViews?: number; media: ExternalPost[]; note?: string; source?: "api" | "profile"; provider?: SyncState["provider"] };
+type Fetched = { externalId?: string; followers?: number; following?: number; posts?: number; totalViews?: number; media: ExternalPost[]; note?: string; source?: "api" | "profile"; provider?: SyncState["provider"]; reelSync?: InstagramReelSync };
 
 const TIMEOUT_MS = 8000;
 /** How often an access-limited Instagram account is checked for a rename through one of its reels. */
@@ -93,35 +93,19 @@ async function fetchYouTube(handle: string, config: SyncConfig): Promise<Fetched
   };
 }
 
-type FetchOptions = { refreshInteractions?: boolean };
-type Provider = { configured: (config: SyncConfig) => boolean; fetch: (handle: string, config: SyncConfig, trackedUrls?: string[], publishedAfter?: number, options?: FetchOptions) => Promise<Fetched> };
+type FetchOptions = { trackedReels: TrackedInstagramReel[]; ignoredReelIds: ReadonlySet<string>; recentDiscoveryIds?: string[]; publishedAfter?: number; ownerId?: string };
+type Provider = { configured: (config: SyncConfig) => boolean; fetch: (handle: string, config: SyncConfig, options: FetchOptions) => Promise<Fetched> };
 
 function providerFor(platform: string): Provider | null {
   const id = accountPlatformFor(platform).id;
   if (id === "youtube") return { configured: (c) => !!c.youtubeApiKey, fetch: fetchYouTube };
-  if (id === "instagram") return { configured: () => true, fetch: async (handle, config, urls, publishedAfter, options) => {
+  if (id === "instagram") return { configured: () => true, fetch: async (handle, config, { trackedReels, ...options }) => {
     const signal = AbortSignal.timeout(10_000);
+    let apiProfile: InstagramProfile | undefined;
     let apiError: unknown;
     if (config.metaAccessToken && config.metaIgBusinessId) {
       try {
-        const profile = await fetchInstagramBusinessProfile(handle, config, signal);
-        const media: ExternalPost[] = [...profile.media];
-        // Business Discovery does not expose reel views. Supplement at most two verified public reels.
-        const targets = [...new Set([...(urls ?? []), ...media.filter(post => post.url.includes("/reel/")).map(post => post.url)])].slice(0, 2);
-        const readings = await Promise.allSettled(targets.map(url => fetchInstagramReel(handle, url, { signal })));
-        for (const result of readings) {
-          if (result.status !== "fulfilled" || !result.value) continue;
-          const reading = result.value;
-          const index = media.findIndex(post => post.externalId === reading.externalId);
-          const existing: Partial<ExternalPost> = index < 0 ? {} : media[index];
-          const measured = { ...existing, ...Object.fromEntries(Object.entries(reading).filter(([, value]) => value !== undefined)),
-            // Preserve exact API interaction counts if the public page only offers rounded metadata.
-            ...(existing.likes !== undefined ? { likes: existing.likes } : {}),
-            ...(existing.comments !== undefined ? { comments: existing.comments } : {}),
-            ...(reading.views !== undefined ? { viewsSource: "profile" as const } : {}) } as ExternalPost;
-          if (index < 0) media.push(measured); else media[index] = measured;
-        }
-        return { ...profile, media, source: "api", provider: "meta" };
+        apiProfile = await fetchInstagramBusinessProfile(handle, config, signal);
       }
       catch (error) {
         // A platform quota response must not trigger additional Instagram traffic.
@@ -130,10 +114,22 @@ function providerFor(platform: string): Provider | null {
       }
     }
     try {
-      const profile = await fetchInstagramProfile(handle, urls, { publishedAfter, signal, refreshInteractions: options?.refreshInteractions });
+      const profile = await fetchInstagramProfile(handle, trackedReels, { ...options, signal, apiProfile });
+      if (apiProfile) {
+        const apiPosts = new Map(apiProfile.media.map(post => [post.externalId, post]));
+        const media: ExternalPost[] = profile.media.map(post => {
+          const exact = apiPosts.get(post.externalId);
+          return { ...post, likes: exact?.likes ?? post.likes, comments: exact?.comments ?? post.comments,
+            viewsSource: post.views !== undefined ? "profile" : undefined };
+        });
+        return { ...profile, media, source: "api", provider: "meta" };
+      }
       if (apiError) profile.note += " The API connection was unavailable; public profile fallback was used.";
       return { ...profile, source: "profile", provider: "profile" };
-    } catch (error) { throw apiError instanceof SocialSyncError && apiError.code === "credentials" ? apiError : error; }
+    } catch (error) {
+      if (!(error instanceof SocialSyncError) && apiError instanceof SocialSyncError && apiError.code === "credentials") throw apiError;
+      throw error;
+    }
   } };
   return null;
 }
@@ -179,6 +175,21 @@ async function insertTolerant(sb: Sb, table: string, row: Row, newColumns: strin
 }
 
 const unknownColumn = (code?: string) => code === MISSING_COLUMN || code === "PGRST204";
+
+async function loadSyncPosts(sb: Sb, accountId: string) {
+  const posts: Row[] = [];
+  const pageSize = 1000;
+  let lastId: string | undefined;
+  for (;;) {
+    let query = sb.from("social_account_posts").select("*").eq("account_id", accountId).order("id").limit(pageSize);
+    if (lastId) query = query.gt("id", lastId);
+    const { data, error } = await query;
+    databaseError(error);
+    if (data) posts.push(...data);
+    if ((data?.length ?? 0) < pageSize) return posts;
+    lastId = String(data!.at(-1)!.id);
+  }
+}
 
 /** Every link of this account's profile (the same profile linked to other gigs), this one included. */
 async function profileHomes(sb: Sb, account: Row): Promise<ReelHome[]> {
@@ -298,12 +309,22 @@ async function applySyncedMetrics(sb: Sb, known: Row, media: ExternalPost, sourc
  */
 const runningSyncs = new Map<string, Promise<SyncState>>();
 
+function syncFailure(account: Row, config: SyncConfig, error: unknown, now = Date.now()) {
+  const code = classifySyncError(error);
+  const failures = Math.max(0, Number(account.sync_failures) || 0) + 1;
+  let message = error instanceof Error ? error.message : "Sync failed.";
+  for (const secret of [config.youtubeApiKey, config.metaAccessToken]) if (secret) message = message.replaceAll(secret, "[redacted]");
+  return { sync_status: "error", sync_error: message.slice(0, 300), sync_error_code: code, sync_failures: failures,
+    next_sync_at: new Date(now + retryDelayMs(code, failures, String(account.id), error instanceof SocialSyncError ? error.retryAfterMs : 0)).toISOString() };
+}
+
 export async function syncAccount(sb: Sb, account: Row, configOverride?: SyncConfig, options: { claimed?: boolean; force?: boolean } = {}): Promise<SyncState> {
   const id = String(account.id);
   const running = runningSyncs.get(id);
   if (running) return running;
   const task = (async () => {
     if (account.status !== "active") return storedSyncState(account);
+    if (account.sync_error_code === "rate_limited" && Date.parse(String(account.next_sync_at)) > Date.now()) return storedSyncState(account);
     const config = configOverride ?? await resolveSyncConfig();
     if (!providerFor(String(account.platform))?.configured(config)) return syncAvailability(String(account.platform), config) as SyncState;
     const claimed = options.claimed ? account : (await claimSyncAccounts(sb, config, 1, id, options.force !== false))[0];
@@ -327,33 +348,44 @@ async function performSyncAccount(sb: Sb, account: Row, configOverride?: SyncCon
     return { available: false, status: "not_configured" };
   }
   const now = new Date();
+  const discoveryChecks: Row = {};
   try {
-    const [{ data: previous, error: previousError }, { data: existing, error: postsError }] = await Promise.all([
+    const [{ data: previous, error: previousError }, posts] = await Promise.all([
       sb.from("social_account_snapshots").select("*").eq("account_id", id).in("source", ["api", "profile"]).order("captured_at", { ascending: false }).limit(1).maybeSingle(),
-      sb.from("social_account_posts").select("*").eq("account_id", id),
+      loadSyncPosts(sb, id),
     ]);
     databaseError(previousError);
-    databaseError(postsError);
-    const posts = (existing ?? []) as Row[];
     // Only reels from the linking day on are discovered or refreshed; earlier ones are left as they are.
     const windowStart = trackingStart(String(account.linked_at));
+    const instagram = accountPlatformFor(String(account.platform)).id === "instagram";
     // Removed reels stay known (so they're never re-discovered) but are never refreshed or counted.
     // Copies that aren't counted (the same reel counted on another gig) stay known but frozen, like removed ones.
     const inWindow = (post: Row) => !post.removed_at && !post.duplicate_of && reelTracking(post.posted_at ? String(post.posted_at) : undefined, String(account.linked_at)) !== "before_link";
-    const tracked = [...posts].filter(inWindow).sort((a, b) => {
-      const needsNumbers = (post: Row) => post.status === "submitted" && post.views == null;
-      return Number(needsNumbers(b)) - Number(needsNumbers(a)) || Date.parse(String(a.views_captured_at ?? a.updated_at ?? "1970-01-01")) - Date.parse(String(b.views_captured_at ?? b.updated_at ?? "1970-01-01"));
-    });
-    // The first sync in each 30-minute window also re-reads one reel's full page for likes and comments.
-    const lastSynced = Date.parse(String(account.last_synced_at ?? ""));
-    const refreshInteractions = !Number.isFinite(lastSynced) || Math.floor(lastSynced / 1_800_000) !== Math.floor(now.getTime() / 1_800_000);
-    const fetched = await provider.fetch(String(account.handle), config, tracked.map((post) => String(post.url ?? "")), windowStart, { refreshInteractions });
+    const trackedReels: TrackedInstagramReel[] = [];
+    const ignoredReelIds = new Set<string>();
+    if (instagram) {
+      for (const post of posts) {
+        const url = String(post.url ?? "");
+        if (inWindow(post)) trackedReels.push({ url, needsViews: post.views == null, needsDate: !post.posted_at,
+          lastCheckedAt: Math.max(Date.parse(String(post.instagram_views_checked_at)) || 0, Date.parse(String(post.views_captured_at)) || 0) });
+        else {
+          const reelId = externalPostId(url);
+          if (reelId) ignoredReelIds.add(reelId);
+        }
+      }
+    }
     // The saved username must still lead to the account that was linked. If it now belongs to someone else, none
     // of their numbers are saved here; the failure path looks for the linked account under its new name.
     const knownId = String(account.platform_user_id ?? "");
+    const recentDiscoveryIds = Array.isArray(account.instagram_reel_discovery_checks) ? account.instagram_reel_discovery_checks as string[] : [];
+    const fetched = await provider.fetch(String(account.handle), config, { trackedReels, ignoredReelIds, recentDiscoveryIds, publishedAfter: windowStart, ownerId: knownId });
     const readId = comparablePlatformUserId(String(account.platform), fetched.provider, fetched.externalId);
     if (knownId && readId && readId !== knownId) {
       throw new ProfileIdentityChangedError(`@${String(account.handle)} now belongs to a different ${accountPlatformFor(String(account.platform)).label} account. Looking for the linked account under its new username.`);
+    }
+    if (fetched.reelSync?.discoveryAttempts.length && "instagram_reel_discovery_checks" in account) {
+      const attempts = fetched.reelSync.discoveryAttempts;
+      discoveryChecks.instagram_reel_discovery_checks = [...recentDiscoveryIds.filter(id => !attempts.includes(id)), ...attempts].slice(-96);
     }
     const source = fetched.source ?? "api";
     const lastApi = previous?.source === source ? previous : null;
@@ -361,7 +393,7 @@ async function performSyncAccount(sb: Sb, account: Row, configOverride?: SyncCon
     const byExternal = new Map<string, Row>();
     for (const post of posts) {
       const canonical = externalPostId(String(post.url));
-      if (canonical) byCanonical.set(canonical, post);
+      if (canonical && (!post.duplicate_of || !byCanonical.has(canonical))) byCanonical.set(canonical, post);
       const external = String(post.external_id || "");
       if (external) byExternal.set(external, post);
     }
@@ -389,6 +421,7 @@ async function performSyncAccount(sb: Sb, account: Row, configOverride?: SyncCon
           })
           .eq("id", String(known.id));
         if (error) throw new Error(`Couldn't update a synced post (${error.code ?? "unknown"}).`);
+        latestViews.delete(String(known.id));
         continue;
       }
       if (known) {
@@ -404,7 +437,7 @@ async function performSyncAccount(sb: Sb, account: Row, configOverride?: SyncCon
         }
         if (effective.views === undefined) latestViews.delete(String(known.id));
         else latestViews.set(String(known.id), effective.views);
-      } else if (media.postedAt && windowStart !== undefined && Date.parse(media.postedAt) >= windowStart && (accountPlatformFor(String(account.platform)).id !== "instagram" || media.url.includes('/reel/'))) {
+      } else if (media.postedAt && windowStart !== undefined && Date.parse(media.postedAt) >= windowStart && (!instagram || media.url.includes('/reel/'))) {
         // Posted after linking: tracked automatically, pending the team's review for pay. Placed below, once.
         discovered.push(media);
       }
@@ -420,8 +453,24 @@ async function performSyncAccount(sb: Sb, account: Row, configOverride?: SyncCon
       }
     }
 
+    // A failed public probe still consumes its queue slot. Saving it separately cannot make old views look fresh.
+    const attemptedPosts = (fetched.reelSync?.attemptedIds ?? []).flatMap(reelId => {
+      const post = byCanonical.get(reelId);
+      return post && inWindow(post) && "instagram_views_checked_at" in post ? [String(post.id)] : [];
+    });
+    if (attemptedPosts.length) {
+      const at = now.toISOString();
+      const { error } = await sb.from("social_account_posts").update({ instagram_views_checked_at: at })
+        .eq("account_id", id).in("id", attemptedPosts).is("removed_at", null).is("duplicate_of", null)
+        .or(`instagram_views_checked_at.is.null,instagram_views_checked_at.lt."${at}"`);
+      databaseError(error);
+    }
+
     // Each successful sync has a dated snapshot; missing metrics remain unavailable.
     const lastAt = lastApi ? Date.parse(String(lastApi.captured_at)) : 0;
+    const partialFailure = fetched.reelSync?.rateLimit;
+    // With only a partial reel read, keep the last profile snapshot and apply normal profile recovery/backoff.
+    if (fetched.reelSync?.profileError) throw partialFailure ?? fetched.reelSync.profileError;
     if (now.getTime() - lastAt >= 60_000) {
       const days = lastApi ? (now.getTime() - lastAt) / 86_400_000 : 7;
       const trackedViews = [...latestViews.values()].filter((views): views is number => views !== undefined);
@@ -457,18 +506,18 @@ async function performSyncAccount(sb: Sb, account: Row, configOverride?: SyncCon
       // is now waiting for review (see syncPriority).
       next_sync_at: new Date(finished + adaptiveSyncInterval(String(account.platform), syncPriority(discoveredReel ? [...posts, { status: "submitted" }] : posts, finished, account.linked_at))).toISOString(),
       sync_provider: fetched.provider ?? "youtube", sync_locked_until: null, sync_lock_token: null,
+      ...discoveryChecks,
       ...("profile_health" in account ? { profile_health: { status: "healthy", checkedAt: new Date(finished).toISOString(), missingChecks: 0 } } : {}),
-      ...(fetched.externalId ? { external_id: fetched.externalId } : {}) };
+      ...(fetched.externalId ? { external_id: fetched.externalId } : {}),
+      ...(partialFailure ? syncFailure(account, config, partialFailure, finished) : {}),
+    };
     await updateAccount(sb, id, values, String(account.sync_lock_token));
     return storedSyncState({ ...account, ...values });
   } catch (error) {
-    let message = error instanceof Error ? error.message : "Sync failed.";
-    for (const secret of [config.youtubeApiKey, config.metaAccessToken]) if (secret) message = message.replaceAll(secret, "[redacted]");
-    message = message.slice(0, 300);
-    const code = classifySyncError(error);
+    const failed = syncFailure(account, config, error);
     // A profile that disappeared, or an access-limited one not checked for six hours, may simply have a new name.
     const tracksIdentity = "platform_user_id" in account;
-    const probeDue = accountPlatformFor(String(account.platform)).id === "instagram" && code === "login_required"
+    const probeDue = accountPlatformFor(String(account.platform)).id === "instagram" && failed.sync_error_code === "login_required"
       && Date.now() - (Date.parse(String(account.identity_checked_at ?? "")) || 0) >= IDENTITY_PROBE_MS;
     if (tracksIdentity && (error instanceof ProfileNotFoundError || probeDue)) {
       try {
@@ -476,11 +525,10 @@ async function performSyncAccount(sb: Sb, account: Row, configOverride?: SyncCon
         if (found) return storedSyncState(await applyRename(sb, account, found, "sync", { lockToken: String(account.sync_lock_token) }));
       } catch { /* Not resolved this time: the usual failure handling below applies and retries later. */ }
     }
-    const failures = Math.max(0, Number(account.sync_failures) || 0) + 1;
     const health = error instanceof ProfileNotFoundError && "profile_health" in account ? recordMissingProfile(account.profile_health) : null;
-    const values = { sync_status: "error", sync_error: message, sync_error_code: code, sync_failures: failures,
-      next_sync_at: new Date(Date.now() + retryDelayMs(code, failures, id, error instanceof SocialSyncError ? error.retryAfterMs : 0)).toISOString(),
+    const values = { ...failed,
       sync_locked_until: null, sync_lock_token: null,
+      ...discoveryChecks,
       ...(tracksIdentity && (error instanceof ProfileNotFoundError || probeDue) ? { identity_checked_at: new Date().toISOString() } : {}) };
     if (health) Object.assign(values, {
       profile_health: health,

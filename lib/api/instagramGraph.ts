@@ -55,6 +55,7 @@ async function readBusinessProfile(input: string, config: Pick<SyncConfig, "meta
   const seen = new Set<string>();
   for (const item of Array.isArray(media) ? media.slice(0, 25) : []) {
     const post = row(item);
+    if (post.media_type === "IMAGE" || post.media_type === "CAROUSEL_ALBUM") continue;
     const url = canonicalInstagramReelUrl(String(post.permalink ?? ""));
     const id = url ? externalPostId(url) : undefined;
     if (!url || !id || seen.has(id)) continue;

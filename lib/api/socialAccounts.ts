@@ -662,9 +662,10 @@ export async function submitCreatorReel(aliases: string[], input: { accountId: s
   }
 
   let fetched: ProfilePost | undefined;
-  if (platform.id === "instagram") {
+  const rateLimited = account.sync_error_code === "rate_limited" && Date.parse(String(account.next_sync_at)) > Date.now();
+  if (platform.id === "instagram" && !rateLimited) {
     // A blocked/publicly unavailable read must not lose the creator's submission or saved metrics.
-    try { fetched = await fetchInstagramReel(String(account.handle), url); } catch { /* Retry on the next visible account sync. */ }
+    try { fetched = await fetchInstagramReel(String(account.handle), url, { ownerId: str(account.platform_user_id) }); } catch { /* Retry on the next account sync. */ }
   }
   const hasStats = !!fetched && [fetched.views, fetched.likes, fetched.comments].some(value => value !== undefined);
   const measuredAt = new Date().toISOString();
